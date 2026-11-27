@@ -1,3 +1,5 @@
+import { exchangeAndStoreToken, OAuthTokenError } from './oauth-tokens.mjs'
+
 const STORE_ORIGIN = 'https://poucas-i-boas.netlify.app'
 const IDENTITY_USER_URL = `${STORE_ORIGIN}/.netlify/identity/user`
 const CONNECT_PATH = '/api/melhor-envio/connect'
@@ -170,71 +172,18 @@ async function completeAuthorization(request, env) {
   const code = callback.searchParams.get('code')
   if (!code) return statusPage('Não foi possível conectar', 'O Melhor Envio não retornou o código de autorização. Tente novamente.', 400)
 
-  let tokenResponse
   try {
-    tokenResponse = await fetch(`${AUTH_ORIGIN}/oauth/token`, {
-      method: 'POST',
-      headers: {
-        Accept: 'application/json',
-        'Content-Type': 'application/x-www-form-urlencoded',
-        'User-Agent': `Poucas Boas Bolsas (${config.supportEmail})`,
-      },
-      body: new URLSearchParams({
-        grant_type: 'authorization_code',
-        client_id: config.clientId,
-        client_secret: config.clientSecret,
-        redirect_uri: config.redirectUri,
-        code,
-      }),
+    await exchangeAndStoreToken({
+      env,
+      config,
+      grantType: 'authorization_code',
+      code,
+      authorizedByUserId: storedState.initiated_by_user_id,
     })
-  } catch {
-    return statusPage('Não foi possível conectar', 'Não conseguimos alcançar o Melhor Envio. Tente novamente mais tarde.', 502)
+  } catch (error) {
+    if (!(error instanceof OAuthTokenError)) throw error
+    return statusPage('Não foi possível conectar', error.message, error.status)
   }
-
-  let tokenData
-  try {
-    tokenData = await tokenResponse.json()
-  } catch {
-    tokenData = null
-  }
-  const expiresIn = Number(tokenData?.expires_in)
-  if (!tokenResponse.ok || !tokenData?.access_token || !tokenData?.refresh_token || !Number.isFinite(expiresIn)) {
-    console.error('Melhor Envio token exchange failed with status:', tokenResponse.status)
-    return statusPage('Não foi possível conectar', 'O Melhor Envio não aceitou a autorização. Confira a configuração do aplicativo e tente novamente.', 502)
-  }
-
-  const now = Date.now()
-  const refreshExpiresIn = Number(tokenData.refresh_expires_in)
-  const scope = Array.isArray(tokenData.scope)
-    ? tokenData.scope.join(' ')
-    : String(tokenData.scope ?? REQUESTED_SCOPE)
-
-  await env.DB.prepare(`
-    INSERT INTO shipping_provider_tokens (
-      provider, environment, access_token, refresh_token, token_type, scope,
-      expires_at, refresh_expires_at, authorized_by_user_id, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    ON CONFLICT (provider, environment) DO UPDATE SET
-      access_token = excluded.access_token,
-      refresh_token = excluded.refresh_token,
-      token_type = excluded.token_type,
-      scope = excluded.scope,
-      expires_at = excluded.expires_at,
-      refresh_expires_at = excluded.refresh_expires_at,
-      authorized_by_user_id = excluded.authorized_by_user_id,
-      updated_at = excluded.updated_at
-  `).bind(
-    PROVIDER,
-    ENVIRONMENT,
-    tokenData.access_token,
-    tokenData.refresh_token,
-    tokenData.token_type ?? 'Bearer',
-    scope,
-    now + expiresIn * 1000,
-    Number.isFinite(refreshExpiresIn) && refreshExpiresIn > 0 ? now + refreshExpiresIn * 1000 : null,
-    storedState.initiated_by_user_id,
-    now,
-  ).run()
 
   return statusPage('Sandbox conectado', 'A conta de testes do Melhor Envio foi autorizada. Nenhuma etiqueta foi comprada.', 200)
 }
@@ -254,7 +203,7 @@ export default {
       try {
         return await startAuthorization(request, env, origin)
       } catch (error) {
-        console.error('Melhor Envio OAuth start error:', error)
+        console.error('Melhor Envio OAuth start error:')
         return json({ error: 'Não foi possível iniciar a conexão. Tente novamente.' }, 500, origin === STORE_ORIGIN ? origin : STORE_ORIGIN)
       }
     }
@@ -264,7 +213,7 @@ export default {
       try {
         return await completeAuthorization(request, env)
       } catch (error) {
-        console.error('Melhor Envio OAuth callback error:', error)
+        console.error('Melhor Envio OAuth callback error:')
         return statusPage('Não foi possível conectar', 'Ocorreu um erro ao conectar a conta Sandbox. Tente novamente.', 500)
       }
     }
