@@ -1,9 +1,11 @@
 import { exchangeAndStoreToken, OAuthTokenError } from './oauth-tokens.mjs'
+import { handleShippingQuote } from './shipping-quote.mjs'
 
 const STORE_ORIGIN = 'https://poucas-i-boas.netlify.app'
 const IDENTITY_USER_URL = `${STORE_ORIGIN}/.netlify/identity/user`
 const CONNECT_PATH = '/api/melhor-envio/connect'
 const CALLBACK_PATH = '/api/melhor-envio/callback'
+const QUOTE_PATH = '/api/shipping/quote'
 const AUTH_ORIGIN = 'https://sandbox.melhorenvio.com.br'
 const PROVIDER = 'melhor-envio'
 const ENVIRONMENT = 'sandbox'
@@ -206,6 +208,16 @@ export default {
         console.error('Melhor Envio OAuth start error:')
         return json({ error: 'Não foi possível iniciar a conexão. Tente novamente.' }, 500, origin === STORE_ORIGIN ? origin : STORE_ORIGIN)
       }
+    }
+
+    if (url.pathname === QUOTE_PATH && request.method === 'OPTIONS') {
+      if (origin !== STORE_ORIGIN) return new Response(null, { status: 403 })
+      return new Response(null, { status: 204, headers: corsHeaders(origin) })
+    }
+
+    if (url.pathname === QUOTE_PATH) {
+      if (origin && origin !== STORE_ORIGIN) return new Response(null, { status: 403 })
+      return handleShippingQuote(request, env)
     }
 
     if (url.pathname === CALLBACK_PATH) {

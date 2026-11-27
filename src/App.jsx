@@ -129,7 +129,6 @@ function App() {
             ) : activePage === 'checkout' ? (
               <CheckoutPage
                 items={cartItems}
-                settings={storeSettings}
                 onBackToCart={() => {
                   setActivePage('shop')
                   setCartOpen(true)

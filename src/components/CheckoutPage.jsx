@@ -7,35 +7,35 @@ const paymentMethods = [
   { id: 'pix', label: 'Pix', description: 'Pague com Pix.' },
 ]
 
-const shippingMethods = [
-  { id: 'pac', label: 'PAC' },
-  { id: 'sedex', label: 'SEDEX' },
-]
+const shippingApiUrl = 'https://poucas-i-boas-api.poucaseboaswebsite.workers.dev'
 
 function formatCep(value) {
   const digits = value.replace(/\D/g, '').slice(0, 8)
   return digits.length > 5 ? `${digits.slice(0, 5)}-${digits.slice(5)}` : digits
 }
 
-function CheckoutPage({ items, settings, onBackToCart, onContinueShopping }) {
+function CheckoutPage({ items, onBackToCart, onContinueShopping }) {
   const [paymentMethod, setPaymentMethod] = useState(null)
   const [cep, setCep] = useState('')
   const [cepError, setCepError] = useState('')
   const [shippingStepComplete, setShippingStepComplete] = useState(false)
   const [selectedShipping, setSelectedShipping] = useState(null)
-  const itemCount = items.reduce((count, item) => count + item.quantity, 0)
-  const freePacItems = Number(settings.freePacItems)
-  const qualifiesForFreePac = itemCount >= freePacItems
+  const [shippingOptions, setShippingOptions] = useState([])
+  const [shippingError, setShippingError] = useState('')
+  const [isCalculatingShipping, setIsCalculatingShipping] = useState(false)
   const subtotal = items.reduce((sum, item) => sum + item.product.price * item.quantity, 0)
+  const selectedOption = selectedShipping == null ? null : shippingOptions[selectedShipping]
 
   function handleCepChange(event) {
     setCep(formatCep(event.target.value))
     setCepError('')
     setShippingStepComplete(false)
     setSelectedShipping(null)
+    setShippingOptions([])
+    setShippingError('')
   }
 
-  function handleShippingSubmit(event) {
+  async function handleShippingSubmit(event) {
     event.preventDefault()
     const digits = cep.replace(/\D/g, '')
 
@@ -43,12 +43,36 @@ function CheckoutPage({ items, settings, onBackToCart, onContinueShopping }) {
       setCepError('Confira o CEP. Digite os 8 números para continuar.')
       setShippingStepComplete(false)
       setSelectedShipping(null)
+      setShippingOptions([])
       return
     }
 
     setCepError('')
-    setShippingStepComplete(true)
+    setShippingStepComplete(false)
     setSelectedShipping(null)
+    setShippingOptions([])
+    setShippingError('')
+    setIsCalculatingShipping(true)
+    try {
+      const response = await fetch(`${shippingApiUrl}/api/shipping/quote`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          cep: digits,
+          items: items.map(({ product, quantity }) => ({ productId: product.id, quantity })),
+        }),
+      })
+      const data = await response.json()
+      if (!response.ok || !Array.isArray(data) || data.length === 0) {
+        throw new Error('Frete indisponível. Tente novamente mais tarde.')
+      }
+      setShippingOptions(data)
+      setShippingStepComplete(true)
+    } catch {
+      setShippingError('frete indisponível')
+    } finally {
+      setIsCalculatingShipping(false)
+    }
   }
 
   return (
@@ -82,8 +106,8 @@ function CheckoutPage({ items, settings, onBackToCart, onContinueShopping }) {
                       aria-invalid={Boolean(cepError)}
                       aria-describedby={cepError ? 'cep-error' : 'cep-help'}
                     />
-                    <button className="primary-action checkout-shipping-submit" type="submit">
-                      Calcular frete
+                    <button className="primary-action checkout-shipping-submit" type="submit" disabled={isCalculatingShipping}>
+                      {isCalculatingShipping ? 'Calculando…' : 'Calcular frete'}
                     </button>
                   </span>
                 </div>
@@ -95,44 +119,35 @@ function CheckoutPage({ items, settings, onBackToCart, onContinueShopping }) {
               )}
             </form>
 
+            {shippingError && <p className="checkout-form-error" role="alert">{shippingError}</p>}
+
             {shippingStepComplete && (
               <div className="checkout-shipping-results" aria-live="polite">
-                <p className="checkout-preview-note">
-                  Prévia: os valores e prazos reais aparecerão quando o cálculo de frete estiver conectado.
-                </p>
+                <p className="checkout-preview-note">Frete estimado. O valor e o prazo podem mudar na confirmação do pedido.</p>
                 <fieldset className="checkout-shipping-methods">
-                  <legend>Escolha a forma de envio</legend>
-                  {shippingMethods.map((method) => (
+                  <legend>Opções de frete estimado</legend>
+                  {shippingOptions.map((option, index) => (
                     <label
-                      className={`checkout-shipping-method${selectedShipping === method.id ? ' is-selected' : ''}`}
-                      key={method.id}
+                      className={`checkout-shipping-method${selectedShipping === index ? ' is-selected' : ''}`}
+                      key={`${option.carrier}-${option.service}-${index}`}
                     >
                       <input
                         type="radio"
                         name="shipping-method"
-                        value={method.id}
-                        checked={selectedShipping === method.id}
-                        onChange={() => setSelectedShipping(method.id)}
+                        value={index}
+                        checked={selectedShipping === index}
+                        onChange={() => setSelectedShipping(index)}
                       />
                       <span className="checkout-shipping-method-copy">
-                        <strong>Correios {method.label}</strong>
-                        <small>
-                          {method.id === 'pac' && qualifiesForFreePac
-                            ? 'Frete grátis neste pedido'
-                            : 'Preço e prazo após integração'}
-                        </small>
+                        <strong>{option.carrier} · {option.service}</strong>
+                        <small>Prazo estimado: {option.deliveryDays} dias</small>
                       </span>
                       <strong className="checkout-shipping-pending">
-                        {method.id === 'pac' && qualifiesForFreePac ? 'Grátis' : 'A calcular'}
+                        {option.free ? 'Frete grátis' : formatPrice(option.price)}
                       </strong>
                     </label>
                   ))}
                 </fieldset>
-                <p className="checkout-shipping-promo">
-                  {qualifiesForFreePac
-                    ? 'O PAC é grátis para este pedido. O SEDEX permanece pago.'
-                    : `Na compra de ${freePacItems} ou mais bolsas, o frete PAC é grátis. O SEDEX permanece pago.`}
-                </p>
               </div>
             )}
 
@@ -244,29 +259,27 @@ function CheckoutPage({ items, settings, onBackToCart, onContinueShopping }) {
           </ul>
           <p className="checkout-delivery">
             <strong>Prazo de entrega:</strong>{' '}
-            {selectedShipping
-              ? `${settings.deliveryMin} a ${settings.deliveryMax} dias úteis, sujeito à cotação dos Correios.`
+            {selectedOption
+              ? `${selectedOption.deliveryDays} dias (estimativa)`
               : 'aguardando cotação do frete.'}
           </p>
           <p className="checkout-total"><span>Subtotal</span><strong>{formatPrice(subtotal)}</strong></p>
           <p className="checkout-shipping-note">
-            <span>Frete {selectedShipping ? `Correios ${selectedShipping.toUpperCase()}` : 'PAC ou SEDEX'}</span>
+            <span>{selectedOption?.free ? 'Frete grátis' : `Frete estimado${selectedOption ? ` · ${selectedOption.carrier}` : ''}`}</span>
             <strong>
-              {selectedShipping === 'pac' && qualifiesForFreePac
-                ? 'Grátis'
-                : selectedShipping
-                  ? 'A calcular'
-                  : 'Aguardando CEP'}
+              {selectedOption
+                ? selectedOption.free ? 'Frete grátis' : formatPrice(selectedOption.price)
+                : 'Aguardando CEP'}
             </strong>
           </p>
           <p className="checkout-total checkout-order-total">
-            <span>Total</span>
+            <span>Subtotal + frete estimado</span>
             <strong>
-              {selectedShipping === 'pac' && qualifiesForFreePac
-                ? formatPrice(subtotal)
-                : selectedShipping
-                  ? `${formatPrice(subtotal)} + frete`
-                  : 'Subtotal + frete'}
+              {selectedOption
+                ? selectedOption.free
+                  ? `${formatPrice(subtotal)} + frete grátis`
+                  : `${formatPrice(subtotal)} + ${formatPrice(selectedOption.price)}`
+                : 'Subtotal + frete'}
             </strong>
           </p>
           <button className="primary-action checkout-placeholder" type="button" disabled>
