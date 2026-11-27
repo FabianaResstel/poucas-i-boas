@@ -52,8 +52,8 @@ function CartDialog({ items, freePacItems = 2, onClose, onRemove, onContinueShop
           <p className="cart-subtotal"><span>Subtotal</span><strong>{formatPrice(subtotal)}</strong></p>
           <p className="cart-shipping-promo" role="status">
             {itemCount >= freePacItems
-              ? 'Você ganhou frete PAC grátis. SEDEX continua com frete pago.'
-              : `Compre mais ${freePacItems - itemCount} bolsa(s) para ganhar frete PAC grátis. SEDEX continua disponível com frete pago.`}
+              ? 'Frete PAC grátis! 🎉 O Sedex (mais rápido) tem custo adicional.'
+              : `Adicione mais ${freePacItems - itemCount} ${freePacItems - itemCount === 1 ? 'bolsa' : 'bolsas'} e ganhe frete PAC grátis! 🎉`}
           </p>
           <button className="primary-action cart-checkout-action" type="button" onClick={onCheckout}>
             Continuar para pagamento
