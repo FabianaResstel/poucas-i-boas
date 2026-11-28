@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { formatPrice } from '../data/products.js'
 import { productMedia } from '../data/productMedia.js'
 
-function ProductDetailsDialog({ product, settings, onClose, onAddToCart, onOpenCart }) {
+function ProductDetailsDialog({ product, settings, canAddToCart, isInCart, onClose, onAddToCart, onOpenCart, onContinueShopping }) {
   const dialogRef = useRef(null)
   const status = product.status ?? 'available'
   const isAvailable = status === 'available'
@@ -95,9 +95,13 @@ function ProductDetailsDialog({ product, settings, onClose, onAddToCart, onOpenC
             <p><strong>Prazo de entrega:</strong> {settings.deliveryMin} a {settings.deliveryMax} dias úteis.</p>
           </div>
 
-          {isAvailable ? (
-            <button className="primary-action" type="button" onClick={addToCart}>
-              Adicionar ao carrinho
+          {isInCart ? (
+            <button className="primary-action" type="button" disabled>
+              Já está no carrinho
+            </button>
+          ) : isAvailable ? (
+            <button className="primary-action" type="button" onClick={addToCart} disabled={!canAddToCart}>
+              {canAddToCart ? 'Adicionar ao carrinho' : 'Disponibilidade indisponível'}
             </button>
           ) : (
             <p className={`product-status-message is-${status}`} role="status">
@@ -106,10 +110,11 @@ function ProductDetailsDialog({ product, settings, onClose, onAddToCart, onOpenC
                 : 'Esta peça está reservada no momento.'}
             </p>
           )}
-          {added && isAvailable && (
+          {(added || isInCart) && (
             <div className="added-confirmation" role="status">
-              <span>{product.name} foi adicionada ao carrinho.</span>
+              <span>{isInCart ? `${product.name} já está no carrinho.` : `${product.name} foi adicionada ao carrinho.`}</span>
               <button className="text-action" type="button" onClick={onOpenCart}>Ver carrinho</button>
+              <button className="text-action" type="button" onClick={onContinueShopping}>Continuar comprando</button>
             </div>
           )}
         </section>

@@ -1,18 +1,17 @@
 const FRENET_QUOTE_URL = 'https://api.frenet.com.br/shipping/quote'
 const MAX_BODY_BYTES = 16 * 1024
 const MAX_LINE_ITEMS = 20
-const MAX_QUANTITY_PER_ITEM = 20
 const FRENET_TIMEOUT_MS = 8000
 
 class QuoteError extends Error {
-  constructor(status = 503) {
-    super('Frete indisponível no momento. Tente novamente mais tarde.')
+  constructor(status = 503, message = 'frete indisponível') {
+    super(message)
     this.status = status
   }
 }
 
-function responseError(status = 503, origin) {
-  return Response.json({ error: 'frete indisponível' }, {
+function responseError(status = 503, origin, message = 'frete indisponível') {
+  return Response.json({ error: message }, {
     status,
     headers: {
       ...(origin ? {
@@ -44,9 +43,11 @@ function parseItems(body) {
   const seen = new Set()
   for (const item of body.items) {
     if (!item || typeof item.productId !== 'string' || !item.productId.trim()
-      || seen.has(item.productId) || !Number.isInteger(item.quantity)
-      || item.quantity < 1 || item.quantity > MAX_QUANTITY_PER_ITEM) {
+      || seen.has(item.productId)) {
       throw new QuoteError(400)
+    }
+    if (item.quantity !== 1) {
+      throw new QuoteError(400, 'Cada bolsa é peça única e aceita apenas 1 unidade.')
     }
     seen.add(item.productId)
   }
@@ -66,9 +67,12 @@ function getValidProducts(items, products, logInvalidProduct) {
   const productsById = new Map(products.map((product) => [String(product.id), product]))
   return items.map(({ productId, quantity }) => {
     const product = productsById.get(productId)
+    if (!product || product.status !== 'available') {
+      throw new QuoteError(409, 'Uma ou mais bolsas não estão disponíveis no momento.')
+    }
     const weight = parsePositiveNumber(readItemValue(product, 'weightGrams', 'weight_grams'))
     const price = parsePositiveNumber(product?.price)
-    if (!product || !weight || !price) {
+    if (!weight || !price) {
       logInvalidProduct(productId)
       throw new QuoteError(422)
     }
@@ -89,7 +93,7 @@ function makePackages(items, settings) {
   }
   const bagsPerBox = Math.min(configuredBagsPerBox, 2)
 
-  const bagWeights = items.flatMap(({ quantity, weightGrams }) => Array(quantity).fill(weightGrams))
+  const bagWeights = items.map(({ weightGrams }) => weightGrams)
   const packages = []
   for (let offset = 0; offset < bagWeights.length; offset += bagsPerBox) {
     const packageWeightGrams = bagWeights
@@ -155,7 +159,7 @@ function applyFreePacPromotion(options, items, settings) {
     return options
   }
 
-  const totalBags = items.reduce((total, item) => total + item.quantity, 0)
+  const totalBags = items.length
   if (totalBags < Number(thresholdText)) return options
 
   if (!options.some((option) => option.service === 'PAC')) {
@@ -228,7 +232,7 @@ export async function handleShippingQuote(request, env, {
     if (!Array.isArray(products) || !settings || typeof settings !== 'object') throw new QuoteError()
 
     const trustedItems = getValidProducts(items, products, logInvalidProduct)
-    const invoiceValue = trustedItems.reduce((sum, item) => sum + item.price * item.quantity, 0)
+    const invoiceValue = trustedItems.reduce((sum, item) => sum + item.price, 0)
     const { originCep, packages } = makePackages(trustedItems, settings)
     const response = await fetchImpl(FRENET_QUOTE_URL, {
       method: 'POST',
@@ -271,6 +275,10 @@ export async function handleShippingQuote(request, env, {
       },
     })
   } catch (error) {
-    return responseError(error instanceof QuoteError ? error.status : 503, origin)
+    return responseError(
+      error instanceof QuoteError ? error.status : 503,
+      origin,
+      error instanceof QuoteError ? error.message : undefined,
+    )
   }
 }

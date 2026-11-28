@@ -1,10 +1,12 @@
 import { useEffect, useRef } from 'react'
 import { formatPrice } from '../data/products.js'
+import { getUniqueCartItems } from '../data/cart.js'
 
 function CartDialog({ items, freePacItems = 2, onClose, onRemove, onContinueShopping, onCheckout }) {
   const dialogRef = useRef(null)
-  const subtotal = items.reduce((sum, item) => sum + item.product.price * item.quantity, 0)
-  const itemCount = items.reduce((count, item) => count + item.quantity, 0)
+  const uniqueItems = getUniqueCartItems(items)
+  const subtotal = uniqueItems.reduce((sum, item) => sum + item.product.price, 0)
+  const itemCount = uniqueItems.length
 
   useEffect(() => {
     const dialog = dialogRef.current
@@ -31,17 +33,17 @@ function CartDialog({ items, freePacItems = 2, onClose, onRemove, onContinueShop
       <p className="dialog-eyebrow">Suas escolhas</p>
       <h2 id="cart-title">Carrinho</h2>
 
-      {items.length === 0 ? (
+      {uniqueItems.length === 0 ? (
         <p className="empty-cart">Seu carrinho está vazio.</p>
       ) : (
         <>
           <ul className="cart-items">
-            {items.map(({ product, quantity }) => (
+            {uniqueItems.map(({ product }) => (
               <li className="cart-item" key={product.id}>
                 <img src={product.image} alt="" />
                 <div className="cart-item-copy">
                   <h3>{product.name}</h3>
-                  <p>{quantity} × {formatPrice(product.price)}</p>
+                  <p>{formatPrice(product.price)}</p>
                 </div>
                 <button className="remove-item" type="button" onClick={() => onRemove(product.id)}>
                   Remover

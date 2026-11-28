@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { formatPrice } from '../data/products.js'
+import { getUniqueCartItems } from '../data/cart.js'
 
 const paymentMethods = [
   { id: 'card', label: 'Cartão de crédito', description: 'Pague com seu cartão de crédito.' },
@@ -17,6 +18,7 @@ function formatCep(value) {
 }
 
 function CheckoutPage({ items, onBackToCart, onContinueShopping }) {
+  const uniqueItems = getUniqueCartItems(items)
   const [paymentMethod, setPaymentMethod] = useState(null)
   const [cep, setCep] = useState('')
   const [cepError, setCepError] = useState('')
@@ -25,7 +27,7 @@ function CheckoutPage({ items, onBackToCart, onContinueShopping }) {
   const [shippingOptions, setShippingOptions] = useState([])
   const [shippingError, setShippingError] = useState('')
   const [isCalculatingShipping, setIsCalculatingShipping] = useState(false)
-  const subtotal = items.reduce((sum, item) => sum + item.product.price * item.quantity, 0)
+  const subtotal = uniqueItems.reduce((sum, item) => sum + item.product.price, 0)
   const selectedOption = selectedShipping == null ? null : shippingOptions[selectedShipping]
 
   function handleCepChange(event) {
@@ -61,7 +63,7 @@ function CheckoutPage({ items, onBackToCart, onContinueShopping }) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           cep: digits,
-          items: items.map(({ product, quantity }) => ({ productId: product.id, quantity })),
+          items: uniqueItems.map(({ product }) => ({ productId: product.id, quantity: 1 })),
         }),
       })
       const data = await response.json()
@@ -248,14 +250,14 @@ function CheckoutPage({ items, onBackToCart, onContinueShopping }) {
         <aside className="checkout-panel order-summary" aria-labelledby="summary-title">
           <h2 id="summary-title">Resumo do pedido</h2>
           <ul className="checkout-items">
-            {items.map(({ product, quantity }) => (
+            {uniqueItems.map(({ product }) => (
               <li className="checkout-item" key={product.id}>
                 <img src={product.image} alt={product.imageAlt || product.name} />
                 <span className="checkout-item-copy">
                   <strong>{product.name}</strong>
-                  <small>{quantity} × {formatPrice(product.price)}</small>
+                  <small>{formatPrice(product.price)}</small>
                 </span>
-                <strong>{formatPrice(product.price * quantity)}</strong>
+                <strong>{formatPrice(product.price)}</strong>
               </li>
             ))}
           </ul>

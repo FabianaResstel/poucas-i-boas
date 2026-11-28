@@ -8,6 +8,7 @@ import CheckoutPage from './components/CheckoutPage.jsx'
 import OwnerAccess from './components/OwnerAccess.jsx'
 import { products as staticProducts } from './data/products.js'
 import { productMedia } from './data/productMedia.js'
+import { addUniqueBagToCart, countUniqueBags } from './data/cart.js'
 
 const defaultStoreSettings = {
   pixKey: 'francitacollistet@hotmail.com',
@@ -31,22 +32,32 @@ function App() {
     ...product,
     media: productMedia[product.id] ?? { images: [], video: null },
   })))
+  const [productsStatus, setProductsStatus] = useState('loading')
   const [storeSettings, setStoreSettings] = useState(defaultStoreSettings)
   const [selectedProduct, setSelectedProduct] = useState(null)
   const [cartOpen, setCartOpen] = useState(false)
   const [cartItems, setCartItems] = useState([])
-  const cartCount = cartItems.reduce((count, item) => count + item.quantity, 0)
+  const cartCount = countUniqueBags(cartItems)
 
   useEffect(() => {
     if (isOwnerRoute || hasIdentityCallback) return undefined
 
     let isMounted = true
     fetch('/api/products')
-      .then((response) => (response.ok ? response.json() : null))
-      .then((savedProducts) => {
-        if (isMounted && Array.isArray(savedProducts)) setProducts(savedProducts)
+      .then((response) => {
+        if (!response.ok) throw new Error('Products API unavailable')
+        return response.json()
       })
-      .catch(() => {})
+      .then((savedProducts) => {
+        if (!Array.isArray(savedProducts)) throw new Error('Products API returned invalid data')
+        if (isMounted) {
+          setProducts(savedProducts)
+          setProductsStatus('ready')
+        }
+      })
+      .catch(() => {
+        if (isMounted) setProductsStatus('error')
+      })
 
     fetch('/api/settings')
       .then((response) => (response.ok ? response.json() : null))
@@ -90,17 +101,11 @@ function App() {
   }, [activePage, isOwnerRoute, hasIdentityCallback])
 
   function addToCart(product) {
-    if ((product.status ?? 'available') !== 'available') return false
+    const currentProduct = products.find((item) => item.id === product.id)
+    if (productsStatus !== 'ready' || currentProduct?.status !== 'available'
+      || cartItems.some((item) => item.product.id === product.id)) return false
 
-    setCartItems((items) => {
-      const existing = items.find((item) => item.product.id === product.id)
-      if (existing) {
-        return items.map((item) =>
-          item.product.id === product.id ? { ...item, quantity: item.quantity + 1 } : item,
-        )
-      }
-      return [...items, { product, quantity: 1 }]
-    })
+    setCartItems((items) => addUniqueBagToCart(items, currentProduct))
     return true
   }
 
@@ -136,7 +141,13 @@ function App() {
                 onContinueShopping={() => setActivePage('shop')}
               />
             ) : (
-              <ProductGrid products={products} onOpenProduct={setSelectedProduct} />
+              <ProductGrid
+                products={products}
+                onOpenProduct={setSelectedProduct}
+                availabilityMessage={productsStatus === 'error'
+                  ? 'Não foi possível verificar a disponibilidade agora. Tente novamente em instantes.'
+                  : ''}
+              />
             )}
           </main>
         </div>
@@ -173,10 +184,14 @@ function App() {
       </div>
       {selectedProduct && (
         <ProductDetailsDialog
-          product={selectedProduct}
+          product={products.find((product) => product.id === selectedProduct.id) ?? selectedProduct}
           settings={storeSettings}
+          canAddToCart={productsStatus === 'ready'
+            && products.find((product) => product.id === selectedProduct.id)?.status === 'available'}
+          isInCart={cartItems.some((item) => item.product.id === selectedProduct.id)}
           onClose={() => setSelectedProduct(null)}
           onAddToCart={addToCart}
+          onContinueShopping={() => setSelectedProduct(null)}
           onOpenCart={() => {
             setSelectedProduct(null)
             setCartOpen(true)

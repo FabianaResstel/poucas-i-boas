@@ -7,6 +7,13 @@ const env = {
   FRENET_TOKEN: 'test-token',
 }
 
+const availableProducts = Array.from({ length: 20 }, (_, index) => ({
+  id: `bag-${String(index + 1).padStart(2, '0')}`,
+  status: 'available',
+  price: 325.5,
+  weightGrams: 700,
+}))
+
 function makeRequest({ cep = '29090030', items = [{ productId: 'bag-01', quantity: 1 }], origin = 'https://poucas-i-boas.netlify.app', ip } = {}) {
   const headers = { 'Content-Type': 'application/json', Origin: origin }
   if (ip) headers['CF-Connecting-IP'] = ip
@@ -21,7 +28,7 @@ function makeFetch({ products, settings, frenetResult, frenetStatus = 200, onFre
   return async (input, options = {}) => {
     const url = String(input)
     if (url.endsWith('/api/products')) {
-      return Response.json(products ?? [{ id: 'bag-01', price: 325.5, weightGrams: 700 }])
+      return Response.json(products ?? availableProducts)
     }
     if (url.endsWith('/api/settings')) {
       return Response.json(settings ?? {
@@ -93,7 +100,10 @@ function quoteServices(services) {
 
 async function quoteWithThreshold(quantity, threshold, services = [['PAC', 23.4, 5], ['Sedex', 31.25, 3]]) {
   return quote({
-    request: makeRequest({ items: [{ productId: 'bag-01', quantity }] }),
+    request: makeRequest({ items: Array.from({ length: quantity }, (_, index) => ({
+      productId: `bag-${String(index + 1).padStart(2, '0')}`,
+      quantity: 1,
+    })) }),
     fetchImpl: makeFetch({
       settings: {
         originCep: '29090-030', boxLength: '30', boxWidth: '28', boxHeight: '5',
@@ -147,7 +157,10 @@ test('a Frenet response containing only Jadlog returns the unavailable error', a
 
 test('a missing free PAC threshold leaves PAC and Sedex paid and logs the missing setting', async () => {
   const { result: response, entries } = await captureErrors(() => quote({
-    request: makeRequest({ items: [{ productId: 'bag-01', quantity: 2 }] }),
+    request: makeRequest({ items: [
+      { productId: 'bag-01', quantity: 1 },
+      { productId: 'bag-02', quantity: 1 },
+    ] }),
     fetchImpl: makeFetch({
       settings: {
         originCep: '29090-030', boxLength: '30', boxWidth: '28', boxHeight: '5',
@@ -166,7 +179,7 @@ test('a missing free PAC threshold leaves PAC and Sedex paid and logs the missin
 test('matches a numeric product ID from the Netlify API by its string ID', async () => {
   const response = await quote({
     request: makeRequest({ items: [{ productId: '1', quantity: 1 }] }),
-    fetchImpl: makeFetch({ products: [{ id: 1, price: 40, weightGrams: 500 }] }),
+    fetchImpl: makeFetch({ products: [{ id: 1, status: 'available', price: 40, weightGrams: 500 }] }),
   })
   assert.equal(response.status, 200)
   assert.deepEqual(await response.json(), [
@@ -261,23 +274,42 @@ test('rejects invalid CEPs and more than 20 line items before calling upstream A
   assert.equal(calls, 0)
 })
 
-test('rejects quantities above the per-item cap and rate-limited IPs', async () => {
+test('rejects quantities other than one with a clear message and rate-limited IPs', async () => {
   let calls = 0
   const fetchImpl = async () => { calls += 1; return Response.json([]) }
-  const tooMany = await quote({ request: makeRequest({ items: [{ productId: 'bag-01', quantity: 21 }] }), fetchImpl })
+  const duplicateQuantity = await quote({ request: makeRequest({ items: [{ productId: 'bag-01', quantity: 2 }] }), fetchImpl })
   const rateLimited = await handleShippingQuote(makeRequest({ ip: '203.0.113.7' }), {
     ...env,
     SHIPPING_RATE_LIMIT: { limit: async ({ key }) => ({ success: key !== '203.0.113.7' }) },
   }, { fetchImpl, logInvalidProduct: () => {} })
-  assert.equal(tooMany.status, 400)
+  assert.equal(duplicateQuantity.status, 400)
+  assert.deepEqual(await duplicateQuantity.json(), {
+    error: 'Cada bolsa é peça única e aceita apenas 1 unidade.',
+  })
   assert.equal(rateLimited.status, 429)
+  assert.equal(calls, 0)
+})
+
+test('rejects products whose status is not available before calling Frenet', async () => {
+  let calls = 0
+  const response = await quote({
+    fetchImpl: makeFetch({
+      products: [{ id: 'bag-01', status: 'sold', price: 325, weightGrams: 700 }],
+      onFrenetRequest: () => { calls += 1 },
+    }),
+  })
+
+  assert.equal(response.status, 409)
+  assert.deepEqual(await response.json(), {
+    error: 'Uma ou mais bolsas não estão disponíveis no momento.',
+  })
   assert.equal(calls, 0)
 })
 
 test('rejects a missing product weight and logs only the product ID', async () => {
   const logArgs = []
   const response = await quote({
-    fetchImpl: makeFetch({ products: [{ id: 'bag-01', price: 325, weightGrams: '' }] }),
+    fetchImpl: makeFetch({ products: [{ id: 'bag-01', status: 'available', price: 325, weightGrams: '' }] }),
     logger: (...args) => logArgs.push(args),
   })
   assert.equal(response.status, 422)
@@ -285,21 +317,27 @@ test('rejects a missing product weight and logs only the product ID', async () =
   assert.deepEqual(logArgs, [['bag-01']])
 })
 
-test('converts grams to kg, uses origin_cep from store settings, and computes the trusted invoice value', async () => {
+test('prices and packs distinct single-unit bags using trusted product values', async () => {
   let sentBody
   let sentOptions
   const response = await quote({
-    request: makeRequest({ items: [{ productId: 'bag-01', quantity: 2 }] }),
+    request: makeRequest({ items: [
+      { productId: 'bag-01', quantity: 1 },
+      { productId: 'bag-02', quantity: 1 },
+    ] }),
     fetchImpl: makeFetch({
-      products: [{ id: 'bag-01', price: 325.5, weightGrams: 700 }],
+      products: [
+        { id: 'bag-01', status: 'available', price: 325.5, weightGrams: 700 },
+        { id: 'bag-02', status: 'available', price: 40, weightGrams: 500 },
+      ],
       settings: { originCep: '12345-678', boxLength: 30, boxWidth: 28, boxHeight: 5, boxWeight: 35, bagsPerBox: 2 },
       onFrenetRequest: (body, options) => { sentBody = body; sentOptions = options },
     }),
   })
   assert.equal(response.status, 200)
   assert.equal(sentBody.SellerCEP, '12345678')
-  assert.equal(sentBody.ShipmentInvoiceValue, 651)
-  assert.deepEqual(sentBody.ShippingItemArray, [{ Weight: 1.435, Length: 30, Width: 28, Height: 5, Quantity: 1 }])
+  assert.equal(sentBody.ShipmentInvoiceValue, 365.5)
+  assert.deepEqual(sentBody.ShippingItemArray, [{ Weight: 1.235, Length: 30, Width: 28, Height: 5, Quantity: 1 }])
   assert.equal(sentOptions.headers.token, 'test-token')
   assert.equal(sentOptions.signal instanceof AbortSignal, true)
 })
@@ -314,7 +352,10 @@ test('packs 1, 2, 3, and 5 bags into boxes with a maximum of two bags each', asy
   for (const { quantity, weights } of cases) {
     let sentBody
     const response = await quote({
-      request: makeRequest({ items: [{ productId: 'bag-01', quantity }] }),
+      request: makeRequest({ items: Array.from({ length: quantity }, (_, index) => ({
+        productId: `bag-${String(index + 1).padStart(2, '0')}`,
+        quantity: 1,
+      })) }),
       fetchImpl: makeFetch({ onFrenetRequest: (body) => { sentBody = body } }),
     })
     assert.equal(response.status, 200)
@@ -325,8 +366,8 @@ test('packs 1, 2, 3, and 5 bags into boxes with a maximum of two bags each', asy
 
 test('rejects zero weight, price, box dimensions, or box weight safely', async () => {
   const cases = [
-    { products: [{ id: 'bag-01', price: 325, weightGrams: 0 }] },
-    { products: [{ id: 'bag-01', price: 0, weightGrams: 700 }] },
+    { products: [{ id: 'bag-01', status: 'available', price: 325, weightGrams: 0 }] },
+    { products: [{ id: 'bag-01', status: 'available', price: 0, weightGrams: 700 }] },
     { settings: { originCep: '29090030', boxLength: 0, boxWidth: 28, boxHeight: 5, boxWeight: 35, bagsPerBox: 2 } },
     { settings: { originCep: '29090030', boxLength: 30, boxWidth: 28, boxHeight: 5, boxWeight: 0, bagsPerBox: 2 } },
   ]
