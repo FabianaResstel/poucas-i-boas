@@ -1,3 +1,5 @@
+import { NOT_RESERVED_MESSAGE, validateCustomerReservations } from './reservations.mjs'
+
 const FRENET_QUOTE_URL = 'https://api.frenet.com.br/shipping/quote'
 const MAX_BODY_BYTES = 16 * 1024
 const MAX_LINE_ITEMS = 20
@@ -17,7 +19,7 @@ function responseError(status = 503, origin, message = 'frete indisponível') {
       ...(origin ? {
         'Access-Control-Allow-Origin': origin,
         'Access-Control-Allow-Methods': 'POST, OPTIONS',
-        'Access-Control-Allow-Headers': 'Content-Type',
+        'Access-Control-Allow-Headers': 'Content-Type, X-Customer-ID',
         'Access-Control-Max-Age': '86400',
         'Vary': 'Origin',
       } : {}),
@@ -174,6 +176,7 @@ function applyFreePacPromotion(options, items, settings) {
 
 export async function handleShippingQuote(request, env, {
   fetchImpl = fetch,
+  validateReservations = validateCustomerReservations,
   logInvalidProduct = (productId) => console.error('Invalid shipping data for product:', productId),
 } = {}) {
   const origin = request.headers.get('Origin')
@@ -184,6 +187,8 @@ export async function handleShippingQuote(request, env, {
       const { success } = await env.SHIPPING_RATE_LIMIT.limit({ key: ip })
       if (!success) return responseError(429, origin)
     }
+    const customerId = request.headers.get('X-Customer-ID')
+    if (!customerId) throw new QuoteError(400, 'Identificador de navegador inválido.')
     const contentLength = Number(request.headers.get('Content-Length') ?? 0)
     if (contentLength > MAX_BODY_BYTES) return responseError(413, origin)
     const reader = request.body?.getReader()
@@ -218,6 +223,10 @@ export async function handleShippingQuote(request, env, {
     const cep = typeof body?.cep === 'string' ? body.cep : ''
     if (!/^\d{8}$/.test(cep)) throw new QuoteError(400)
     const items = parseItems(body)
+    if (!env.DB) throw new QuoteError(503)
+    if (!await validateReservations(env.DB, items, customerId)) {
+      throw new QuoteError(409, NOT_RESERVED_MESSAGE)
+    }
     if (!env.NETLIFY_BASE_URL || !env.FRENET_TOKEN) throw new QuoteError()
 
     const baseUrl = new URL(env.NETLIFY_BASE_URL)
@@ -267,7 +276,7 @@ export async function handleShippingQuote(request, env, {
         ...(origin ? {
           'Access-Control-Allow-Origin': origin,
           'Access-Control-Allow-Methods': 'POST, OPTIONS',
-          'Access-Control-Allow-Headers': 'Content-Type',
+          'Access-Control-Allow-Headers': 'Content-Type, X-Customer-ID',
           'Access-Control-Max-Age': '86400',
           'Vary': 'Origin',
         } : {}),

@@ -13,7 +13,7 @@
       - "Continuar comprando" (novo botão/link que fecha a janela e deixa o
         cliente na loja)
       O cliente também pode fechar a janela pelo X, como já funciona hoje.
-- [ ] Carrinho reservado por 12 horas:
+- [x] Carrinho reservado por 12 horas:
       - Manter as bolsas no carrinho mesmo se o cliente atualizar a página
         ou fechar e voltar ao site.
       - Reservar cada bolsa do carrinho por 12 horas: enquanto estiver
@@ -23,6 +23,8 @@
         (ex.: "Sua bolsa está reservada por 11h 42min").
       - Depois de 12 horas sem finalizar, a bolsa sai do carrinho e volta
         a ficar disponível na loja.
+      - Reservas são controladas pelo Worker em D1, limitadas a 5 por navegador
+        e 10 por IP (armazenado como hash), e restauradas do servidor.
 - [ ] 
 
 ## Feitas

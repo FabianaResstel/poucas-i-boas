@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import Header from './components/Header.jsx'
 import ProductGrid from './components/ProductGrid.jsx'
 import ProductDetailsDialog from './components/ProductDetailsDialog.jsx'
@@ -9,6 +9,24 @@ import OwnerAccess from './components/OwnerAccess.jsx'
 import { products as staticProducts } from './data/products.js'
 import { productMedia } from './data/productMedia.js'
 import { addUniqueBagToCart, countUniqueBags } from './data/cart.js'
+import {
+  KNOWN_RESERVATIONS_STORAGE_KEY,
+  RESERVATION_CHANGE_STORAGE_KEY,
+  RESERVATION_EXPIRED_MESSAGE,
+  formatReservationCountdown,
+  getReservationErrorMessage,
+  getEarliestReservation,
+  getReservationNotice,
+  getOrCreateCustomerId,
+  getReservationRemainingMs,
+  readKnownReservations,
+  reconcileReservationSnapshot,
+  writeKnownReservations,
+} from './data/reservations.js'
+
+const shippingApiUrl = import.meta.env.DEV
+  ? 'http://localhost:8787'
+  : 'https://poucas-i-boas-api.poucaseboaswebsite.workers.dev'
 
 const defaultStoreSettings = {
   pixKey: 'francitacollistet@hotmail.com',
@@ -33,11 +51,27 @@ function App() {
     media: productMedia[product.id] ?? { images: [], video: null },
   })))
   const [productsStatus, setProductsStatus] = useState('loading')
+  const [customerId, setCustomerId] = useState('')
+  const [reservationStatus, setReservationStatus] = useState('loading')
+  const [reservations, setReservations] = useState({})
+  const [reservationOwners, setReservationOwners] = useState({})
+  const [reservationNotice, setReservationNotice] = useState('')
+  const [pendingReservationProductId, setPendingReservationProductId] = useState('')
+  const [clockTick, setClockTick] = useState(() => performance.now())
   const [storeSettings, setStoreSettings] = useState(defaultStoreSettings)
   const [selectedProduct, setSelectedProduct] = useState(null)
   const [cartOpen, setCartOpen] = useState(false)
   const [cartItems, setCartItems] = useState([])
   const cartCount = countUniqueBags(cartItems)
+
+  useEffect(() => {
+    try {
+      setCustomerId(getOrCreateCustomerId())
+    } catch {
+      setReservationStatus('error')
+      setReservationNotice('Não foi possível salvar a identificação deste navegador. Ative o armazenamento local e tente novamente.')
+    }
+  }, [])
 
   useEffect(() => {
     if (isOwnerRoute || hasIdentityCallback) return undefined
@@ -71,6 +105,90 @@ function App() {
     }
   }, [isOwnerRoute, hasIdentityCallback])
 
+  const refreshReservations = useCallback(async () => {
+    if (!customerId || productsStatus !== 'ready') return false
+    setReservationStatus('loading')
+    try {
+      const productIds = products.map((product) => product.id)
+      const query = new URLSearchParams({ productIds: productIds.join(',') })
+      const response = await fetch(`${shippingApiUrl}/api/reservations/status?${query}`, {
+        headers: { 'X-Customer-ID': customerId },
+      })
+      const result = await response.json()
+      if (!response.ok || !Array.isArray(result.reservations) || !Number.isFinite(result.serverNow)) {
+        throw new Error(result.error || 'Não foi possível confirmar as reservas.')
+      }
+
+      const receivedAt = performance.now()
+      const snapshot = reconcileReservationSnapshot({
+        products,
+        reservations: result.reservations,
+        serverNow: result.serverNow,
+        knownReservations: readKnownReservations(),
+        receivedAt,
+      })
+      setCartItems(snapshot.cartItems)
+      setReservations(snapshot.nextKnownReservations)
+      setReservationOwners(snapshot.reservationOwners)
+      writeKnownReservations(snapshot.nextKnownReservations)
+      setReservationStatus('ready')
+      setReservationNotice((current) => getReservationNotice(snapshot.expiredProductIds, current))
+      return true
+    } catch (error) {
+      setReservationStatus('error')
+      setReservationNotice((current) => current === RESERVATION_EXPIRED_MESSAGE
+        ? current
+        : error.message || 'Não foi possível confirmar as reservas agora. Tente novamente.')
+      return false
+    }
+  }, [customerId, products, productsStatus])
+
+  useEffect(() => {
+    if (customerId && productsStatus === 'ready') refreshReservations()
+  }, [customerId, productsStatus, refreshReservations])
+
+  useEffect(() => {
+    if (!customerId || productsStatus !== 'ready') return undefined
+    const refresh = () => refreshReservations()
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') refresh()
+    }
+    const onStorage = (event) => {
+      if (event.key === RESERVATION_CHANGE_STORAGE_KEY) refresh()
+    }
+    window.addEventListener('storage', onStorage)
+    window.addEventListener('focus', refresh)
+    document.addEventListener('visibilitychange', onVisibilityChange)
+    return () => {
+      window.removeEventListener('focus', refresh)
+      window.removeEventListener('storage', onStorage)
+      document.removeEventListener('visibilitychange', onVisibilityChange)
+    }
+  }, [customerId, productsStatus, refreshReservations])
+
+  useEffect(() => {
+    if (!customerId || productsStatus !== 'ready' || reservationStatus !== 'ready') return undefined
+    const interval = window.setInterval(() => {
+      const now = performance.now()
+      setClockTick(now)
+      const expiredIds = Object.entries(reservations)
+        .filter(([, reservation]) => getReservationRemainingMs(reservation, now) <= 0)
+        .map(([productId]) => productId)
+      if (!expiredIds.length) return
+
+      setCartItems((current) => current.filter((item) => !expiredIds.includes(item.product.id)))
+      setReservations((current) => Object.fromEntries(Object.entries(current).filter(([id]) => !expiredIds.includes(id))))
+      setReservationOwners((current) => Object.fromEntries(Object.entries(current).filter(([id]) => !expiredIds.includes(id))))
+      const known = readKnownReservations()
+      expiredIds.forEach((id) => delete known[id])
+      writeKnownReservations(known)
+      setReservationNotice(getReservationNotice(expiredIds))
+      window.localStorage.setItem(RESERVATION_CHANGE_STORAGE_KEY, crypto.randomUUID())
+      refreshReservations()
+    }, 1000)
+    return () => window.clearInterval(interval)
+  }, [customerId, productsStatus, reservationStatus, reservations, refreshReservations])
+
   useEffect(() => {
     if (isOwnerRoute || hasIdentityCallback) {
       document.title = 'Painel da proprietária | Poucas boas bolsas'
@@ -100,17 +218,117 @@ function App() {
     )
   }, [activePage, isOwnerRoute, hasIdentityCallback])
 
-  function addToCart(product) {
+  async function addToCart(product) {
     const currentProduct = products.find((item) => item.id === product.id)
-    if (productsStatus !== 'ready' || currentProduct?.status !== 'available'
-      || cartItems.some((item) => item.product.id === product.id)) return false
+    if (productsStatus !== 'ready' || reservationStatus !== 'ready' || currentProduct?.status !== 'available'
+      || reservationOwners[product.id] === 'other' || cartItems.some((item) => item.product.id === product.id)) {
+      return { success: false, error: 'Não foi possível reservar esta bolsa agora.' }
+    }
 
-    setCartItems((items) => addUniqueBagToCart(items, currentProduct))
-    return true
+    setPendingReservationProductId(product.id)
+    try {
+      const response = await fetch(`${shippingApiUrl}/api/reservations`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Customer-ID': customerId },
+        body: JSON.stringify({ productId: product.id, quantity: 1 }),
+      })
+      const result = await response.json()
+      if (!response.ok) {
+        if (response.status === 409 && result.error === 'Esta bolsa está reservada no momento. Tente novamente mais tarde.') {
+          setReservationOwners((current) => ({ ...current, [product.id]: 'other' }))
+        }
+        const errorMessage = getReservationErrorMessage(response.status, result.error)
+        return { success: false, error: errorMessage }
+      }
+
+      const reservation = {
+        expiresAt: result.expiresAt,
+        serverNow: result.serverNow,
+        receivedAt: performance.now(),
+      }
+      setCartItems((items) => addUniqueBagToCart(items, currentProduct))
+      setReservations((current) => ({ ...current, [product.id]: reservation }))
+      setReservationOwners((current) => ({ ...current, [product.id]: 'self' }))
+      const known = readKnownReservations()
+      known[product.id] = reservation
+      writeKnownReservations(known)
+      window.localStorage.setItem(RESERVATION_CHANGE_STORAGE_KEY, crypto.randomUUID())
+      setReservationNotice('')
+      return { success: true }
+    } catch {
+      const message = 'Não foi possível reservar esta bolsa agora. Verifique sua conexão e tente novamente.'
+      return { success: false, error: message }
+    } finally {
+      setPendingReservationProductId('')
+    }
   }
 
-  function removeFromCart(productId) {
-    setCartItems((items) => items.filter((item) => item.product.id !== productId))
+  async function removeFromCart(productId) {
+    try {
+      const response = await fetch(`${shippingApiUrl}/api/reservations/${encodeURIComponent(productId)}`, {
+        method: 'DELETE',
+        headers: { 'X-Customer-ID': customerId },
+      })
+      const result = await response.json()
+      if (!response.ok) throw new Error(result.error || 'Não foi possível liberar a reserva.')
+      setCartItems((items) => items.filter((item) => item.product.id !== productId))
+      setReservations((current) => Object.fromEntries(Object.entries(current).filter(([id]) => id !== productId)))
+      setReservationOwners((current) => Object.fromEntries(Object.entries(current).filter(([id]) => id !== productId)))
+      const known = readKnownReservations()
+      delete known[productId]
+      writeKnownReservations(known)
+      window.localStorage.setItem(RESERVATION_CHANGE_STORAGE_KEY, crypto.randomUUID())
+    } catch (error) {
+      setReservationNotice(error.message || 'Não foi possível liberar a reserva agora. Tente novamente.')
+    }
+  }
+
+  const displayedProducts = products.map((product) => ({
+    ...product,
+    status: product.status === 'available' && reservationOwners[product.id] === 'other'
+      ? 'reserved'
+      : product.status,
+  }))
+  const earliestReservation = getEarliestReservation(reservations, clockTick)
+  const reservationCountdown = earliestReservation
+    ? formatReservationCountdown(earliestReservation.remainingMs)
+    : ''
+  const reservationExpiresSoon = Boolean(earliestReservation && earliestReservation.remainingMs <= 15 * 60 * 1000)
+
+  async function enterCheckout() {
+    const items = cartItems.map(({ product }) => ({ productId: product.id, quantity: 1 }))
+    if (items.length) {
+      try {
+        const response = await fetch(`${shippingApiUrl}/api/reservations/checkout`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-Customer-ID': customerId },
+          body: JSON.stringify({ items }),
+        })
+        const result = await response.json()
+        if (response.ok && Array.isArray(result.reservations) && Number.isFinite(result.serverNow)) {
+          const receivedAt = performance.now()
+          const extended = Object.fromEntries(result.reservations.map(({ productId, expiresAt }) => [productId, {
+            expiresAt,
+            serverNow: result.serverNow,
+            receivedAt,
+          }]))
+          setReservations((current) => ({ ...current, ...extended }))
+          const known = { ...readKnownReservations(), ...extended }
+          writeKnownReservations(known)
+        } else {
+          if (response.status === 409) await refreshReservations()
+          setReservationNotice((current) => current === RESERVATION_EXPIRED_MESSAGE
+            ? current
+            : result.error || 'Não foi possível estender a reserva para o checkout.')
+        }
+      } catch {
+        setReservationNotice((current) => current === RESERVATION_EXPIRED_MESSAGE
+          ? current
+          : 'Não foi possível confirmar a reserva para o checkout. Tente novamente.')
+      }
+    }
+    setCartOpen(false)
+    setActivePage('checkout')
   }
 
   if (isOwnerRoute || hasIdentityCallback) return <OwnerAccess />
@@ -132,8 +350,14 @@ function App() {
             {activePage === 'about' ? (
               <AboutPage onShopClick={() => setActivePage('shop')} />
             ) : activePage === 'checkout' ? (
-              <CheckoutPage
+        <CheckoutPage
                 items={cartItems}
+                customerId={customerId}
+          reservationCountdown={reservationCountdown}
+          reservationExpiresSoon={reservationExpiresSoon}
+          reservationNotice={reservationNotice}
+          onDismissReservationNotice={() => setReservationNotice('')}
+                onReservationInvalid={() => refreshReservations()}
                 onBackToCart={() => {
                   setActivePage('shop')
                   setCartOpen(true)
@@ -142,10 +366,10 @@ function App() {
               />
             ) : (
               <ProductGrid
-                products={products}
+                products={displayedProducts}
                 onOpenProduct={setSelectedProduct}
-                availabilityMessage={productsStatus === 'error'
-                  ? 'Não foi possível verificar a disponibilidade agora. Tente novamente em instantes.'
+                availabilityMessage={productsStatus === 'error' || reservationStatus === 'error'
+                  ? reservationNotice || 'Não foi possível verificar a disponibilidade agora. Tente novamente em instantes.'
                   : ''}
               />
             )}
@@ -184,11 +408,13 @@ function App() {
       </div>
       {selectedProduct && (
         <ProductDetailsDialog
-          product={products.find((product) => product.id === selectedProduct.id) ?? selectedProduct}
+          product={displayedProducts.find((product) => product.id === selectedProduct.id) ?? selectedProduct}
           settings={storeSettings}
-          canAddToCart={productsStatus === 'ready'
-            && products.find((product) => product.id === selectedProduct.id)?.status === 'available'}
+          canAddToCart={productsStatus === 'ready' && reservationStatus === 'ready'
+            && products.find((product) => product.id === selectedProduct.id)?.status === 'available'
+            && reservationOwners[selectedProduct.id] !== 'other'}
           isInCart={cartItems.some((item) => item.product.id === selectedProduct.id)}
+          isReserving={pendingReservationProductId === selectedProduct.id}
           onClose={() => setSelectedProduct(null)}
           onAddToCart={addToCart}
           onContinueShopping={() => setSelectedProduct(null)}
@@ -201,14 +427,14 @@ function App() {
       {cartOpen && (
         <CartDialog
           items={cartItems}
-          freePacItems={Number(storeSettings.freePacItems)}
+          reservationCountdown={reservationCountdown}
+          reservationExpiresSoon={reservationExpiresSoon}
+          reservationNotice={reservationNotice}
+          onDismissReservationNotice={() => setReservationNotice('')}
           onClose={() => setCartOpen(false)}
           onRemove={removeFromCart}
           onContinueShopping={() => setCartOpen(false)}
-          onCheckout={() => {
-            setCartOpen(false)
-            setActivePage('checkout')
-          }}
+          onCheckout={enterCheckout}
         />
       )}
     </div>

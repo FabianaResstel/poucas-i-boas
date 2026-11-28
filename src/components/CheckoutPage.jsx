@@ -1,6 +1,7 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { formatPrice } from '../data/products.js'
 import { getUniqueCartItems } from '../data/cart.js'
+import { calculateCheckoutTotal, cartContentsChanged, getEmptyCheckoutMessage, shouldShowCheckoutDetails } from '../data/checkout.js'
 
 const paymentMethods = [
   { id: 'card', label: 'Cartão de crédito', description: 'Pague com seu cartão de crédito.' },
@@ -17,8 +18,12 @@ function formatCep(value) {
   return digits.length > 5 ? `${digits.slice(0, 5)}-${digits.slice(5)}` : digits
 }
 
-function CheckoutPage({ items, onBackToCart, onContinueShopping }) {
+function CheckoutPage({ items, customerId, reservationCountdown, reservationExpiresSoon, reservationNotice, onDismissReservationNotice, onReservationInvalid, onBackToCart, onContinueShopping }) {
   const uniqueItems = getUniqueCartItems(items)
+  const itemIds = uniqueItems.map(({ product }) => product.id)
+  const itemIdsKey = itemIds.join('\u0000')
+  const previousItemIds = useRef(itemIds)
+  const quoteRequestId = useRef(0)
   const [paymentMethod, setPaymentMethod] = useState(null)
   const [cep, setCep] = useState('')
   const [cepError, setCepError] = useState('')
@@ -29,6 +34,18 @@ function CheckoutPage({ items, onBackToCart, onContinueShopping }) {
   const [isCalculatingShipping, setIsCalculatingShipping] = useState(false)
   const subtotal = uniqueItems.reduce((sum, item) => sum + item.product.price, 0)
   const selectedOption = selectedShipping == null ? null : shippingOptions[selectedShipping]
+  const total = calculateCheckoutTotal(subtotal, selectedOption)
+
+  useEffect(() => {
+    if (!cartContentsChanged(previousItemIds.current, itemIds)) return
+    previousItemIds.current = itemIds
+    quoteRequestId.current += 1
+    setShippingStepComplete(false)
+    setSelectedShipping(null)
+    setShippingOptions([])
+    setShippingError('')
+    setIsCalculatingShipping(false)
+  }, [itemIdsKey])
 
   function handleCepChange(event) {
     setCep(formatCep(event.target.value))
@@ -57,26 +74,58 @@ function CheckoutPage({ items, onBackToCart, onContinueShopping }) {
     setShippingOptions([])
     setShippingError('')
     setIsCalculatingShipping(true)
+    const currentRequestId = ++quoteRequestId.current
     try {
+      const validationResponse = await fetch(`${shippingApiUrl}/api/reservations/validate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Customer-ID': customerId },
+        body: JSON.stringify({ items: uniqueItems.map(({ product }) => ({ productId: product.id, quantity: 1 })) }),
+      })
+      if (!validationResponse.ok) {
+        const validation = await validationResponse.json().catch(() => ({}))
+        if (currentRequestId !== quoteRequestId.current) return
+        if (validationResponse.status === 409) onReservationInvalid?.()
+        throw new Error(validation.error || 'Sua reserva não está mais ativa. Volte ao carrinho para atualizar os itens.')
+      }
       const response = await fetch(`${shippingApiUrl}/api/shipping/quote`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', 'X-Customer-ID': customerId },
         body: JSON.stringify({
           cep: digits,
           items: uniqueItems.map(({ product }) => ({ productId: product.id, quantity: 1 })),
         }),
       })
       const data = await response.json()
+      if (currentRequestId !== quoteRequestId.current) return
       if (!response.ok || !Array.isArray(data) || data.length === 0) {
+        if (response.status === 409) onReservationInvalid?.()
         throw new Error('Frete indisponível. Tente novamente mais tarde.')
       }
       setShippingOptions(data)
       setShippingStepComplete(true)
-    } catch {
-      setShippingError('frete indisponível')
+    } catch (error) {
+      if (currentRequestId === quoteRequestId.current) setShippingError(error.message || 'frete indisponível')
     } finally {
-      setIsCalculatingShipping(false)
+      if (currentRequestId === quoteRequestId.current) setIsCalculatingShipping(false)
     }
+  }
+
+  if (!shouldShowCheckoutDetails(uniqueItems)) {
+    return (
+      <section className="checkout-page" aria-labelledby="checkout-title">
+        <div className="checkout-heading">
+          <p className="dialog-eyebrow">Quase lá</p>
+          <h1 id="checkout-title">Finalizar pedido</h1>
+        </div>
+        <div className="checkout-empty-state" role="status">
+          <p>{getEmptyCheckoutMessage(uniqueItems, reservationNotice)}</p>
+          {reservationNotice && (
+            <button className="text-action" type="button" onClick={onDismissReservationNotice}>Entendi</button>
+          )}
+          <button className="primary-action" type="button" onClick={onContinueShopping}>Voltar para a loja</button>
+        </div>
+      </section>
+    )
   }
 
   return (
@@ -89,6 +138,18 @@ function CheckoutPage({ items, onBackToCart, onContinueShopping }) {
         <h1 id="checkout-title">Finalizar pedido</h1>
         <p>Esta é uma prévia da experiência de compra. Nenhum pagamento será processado.</p>
       </div>
+      {reservationNotice && (
+        <div className="cart-reservation-notice checkout-reservation-notice" role="status">
+          <span>{reservationNotice}</span>
+          <button className="text-action" type="button" onClick={onDismissReservationNotice}>Entendi</button>
+        </div>
+      )}
+      {reservationExpiresSoon && (
+        <p className="cart-reservation-warning" role="status">Sua reserva expira em breve. Finalize a compra para garantir sua bolsa.</p>
+      )}
+      {reservationCountdown && (
+        <p className="cart-reservation-countdown" role="timer">Seus itens estão reservados por {reservationCountdown}</p>
+      )}
 
       <div className="checkout-layout">
         <div className="checkout-forms">
@@ -276,16 +337,7 @@ function CheckoutPage({ items, onBackToCart, onContinueShopping }) {
                 : 'Aguardando CEP'}
             </strong>
           </p>
-          <p className="checkout-total checkout-order-total">
-            <span>Subtotal + frete estimado</span>
-            <strong>
-              {selectedOption
-                ? selectedOption.free
-                  ? `${formatPrice(subtotal)} + frete grátis`
-                  : `${formatPrice(subtotal)} + ${formatPrice(selectedOption.price)}`
-                : 'Subtotal + frete'}
-            </strong>
-          </p>
+          {total !== null && <p className="checkout-total checkout-order-total"><span>Total</span><strong>{formatPrice(total)}</strong></p>}
           <button className="primary-action checkout-placeholder" type="button" disabled>
             Formas de pagamento em breve
           </button>

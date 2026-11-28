@@ -2,7 +2,7 @@
 
 ## Purpose and stack
 
-Poucas boas bolsas is a Portuguese (Brazil) storefront for Francita's handmade bags, with a public catalog and an `/admin` owner dashboard. It is a Vite single-page app using React 19 and JavaScript ES modules. Netlify Functions provide product, store-settings, and media APIs backed by Netlify Database and Blobs; Netlify Identity protects admin writes. `cloudflare/worker.mjs` provides the Frenet shipping quote endpoint and loads catalog/settings data through the Netlify API.
+Poucas boas bolsas is a Portuguese (Brazil) storefront for Francita's handmade bags, with a public catalog and an `/admin` owner dashboard. It is a Vite single-page app using React 19 and JavaScript ES modules. Netlify Functions provide product, store-settings, and media APIs backed by Netlify Database and Blobs; Netlify Identity protects admin writes. `cloudflare/worker.mjs` provides Frenet shipping quotes and D1-backed, one-of-a-kind bag reservations. The Worker reads catalog/settings through Netlify; D1 stores reservation ownership, expiry, and a hash of the client IP.
 
 ## Project conventions
 

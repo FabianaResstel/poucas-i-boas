@@ -2,11 +2,10 @@ import { useEffect, useRef } from 'react'
 import { formatPrice } from '../data/products.js'
 import { getUniqueCartItems } from '../data/cart.js'
 
-function CartDialog({ items, freePacItems = 2, onClose, onRemove, onContinueShopping, onCheckout }) {
+function CartDialog({ items, reservationCountdown, reservationExpiresSoon, reservationNotice, onDismissReservationNotice, onClose, onRemove, onContinueShopping, onCheckout }) {
   const dialogRef = useRef(null)
   const uniqueItems = getUniqueCartItems(items)
   const subtotal = uniqueItems.reduce((sum, item) => sum + item.product.price, 0)
-  const itemCount = uniqueItems.length
 
   useEffect(() => {
     const dialog = dialogRef.current
@@ -32,6 +31,18 @@ function CartDialog({ items, freePacItems = 2, onClose, onRemove, onContinueShop
       <button className="dialog-close" type="button" onClick={onClose} aria-label="Fechar carrinho">×</button>
       <p className="dialog-eyebrow">Suas escolhas</p>
       <h2 id="cart-title">Carrinho</h2>
+      {uniqueItems.length > 0 && reservationExpiresSoon && (
+        <p className="cart-reservation-warning" role="status">Sua reserva expira em breve. Finalize a compra para garantir sua bolsa.</p>
+      )}
+      {uniqueItems.length > 0 && reservationCountdown && (
+        <p className="cart-reservation-countdown" role="timer">Seus itens estão reservados por {reservationCountdown}</p>
+      )}
+      {reservationNotice && (
+        <div className="cart-reservation-notice" role="status">
+          <span>{reservationNotice}</span>
+          <button className="text-action" type="button" onClick={onDismissReservationNotice}>Entendi</button>
+        </div>
+      )}
 
       {uniqueItems.length === 0 ? (
         <p className="empty-cart">Seu carrinho está vazio.</p>
@@ -52,11 +63,7 @@ function CartDialog({ items, freePacItems = 2, onClose, onRemove, onContinueShop
             ))}
           </ul>
           <p className="cart-subtotal"><span>Subtotal</span><strong>{formatPrice(subtotal)}</strong></p>
-          <p className="cart-shipping-promo" role="status">
-            {itemCount >= freePacItems
-              ? 'Frete PAC grátis! 🎉 O Sedex (mais rápido) tem custo adicional.'
-              : `Adicione mais ${freePacItems - itemCount} ${freePacItems - itemCount === 1 ? 'bolsa' : 'bolsas'} e ganhe frete PAC grátis! 🎉`}
-          </p>
+          <p className="cart-shipping-promo" role="status">Frete calculado no checkout.</p>
           <button className="primary-action cart-checkout-action" type="button" onClick={onCheckout}>
             Continuar para pagamento
           </button>

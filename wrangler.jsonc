@@ -7,6 +7,10 @@
   "keep_vars": false,
   "vars": {
     "NETLIFY_BASE_URL": "https://poucas-i-boas.netlify.app",
+    "RESERVATION_MINUTES": "720",
+    "CHECKOUT_GRACE_MINUTES": "30",
+    "MAX_RESERVATIONS_PER_CUSTOMER": "5",
+    "MAX_RESERVATIONS_PER_IP": "10",
   },
   "ratelimits": [
     {
@@ -25,4 +29,12 @@
       "enabled": true,
     },
   },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "poucas-i-boas-reservations",
+      "database_id": "21ba9b64-9c91-45bb-959d-beb9494f9587",
+      "migrations_dir": "cloudflare/migrations",
+    },
+  ],
 }

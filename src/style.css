@@ -514,6 +514,55 @@ a {
   margin-bottom: 20px;
 }
 
+.cart-reservation-countdown,
+.cart-reservation-notice,
+.cart-reservation-warning {
+  margin: 0 0 14px;
+  padding: 11px 14px;
+  border-radius: 10px;
+  font-weight: 800;
+  line-height: 1.45;
+}
+
+.cart-reservation-countdown {
+  color: #49365d;
+  background: #f3eafa;
+}
+
+.cart-reservation-notice {
+  color: #654800;
+  background: #fff8e4;
+}
+
+.cart-reservation-warning {
+  color: #8a285b;
+  background: #fff0f7;
+}
+
+.checkout-reservation-notice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.checkout-empty-state {
+  display: grid;
+  justify-items: start;
+  gap: 16px;
+  margin-top: 24px;
+  padding: 24px;
+  background: #f8f4fb;
+  border-radius: 16px;
+  color: #5e5266;
+  font-weight: 700;
+}
+
+.cart-reservation-notice[role='alert'] {
+  color: #8a285b;
+  background: #fff0f7;
+}
+
 .cart-checkout-action {
   margin: 10px 0 14px;
 }

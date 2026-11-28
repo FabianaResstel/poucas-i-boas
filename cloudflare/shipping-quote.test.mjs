@@ -5,6 +5,7 @@ import { handleShippingQuote } from './shipping-quote.mjs'
 const env = {
   NETLIFY_BASE_URL: 'https://poucas-i-boas.netlify.app',
   FRENET_TOKEN: 'test-token',
+  DB: {},
 }
 
 const availableProducts = Array.from({ length: 20 }, (_, index) => ({
@@ -15,7 +16,7 @@ const availableProducts = Array.from({ length: 20 }, (_, index) => ({
 }))
 
 function makeRequest({ cep = '29090030', items = [{ productId: 'bag-01', quantity: 1 }], origin = 'https://poucas-i-boas.netlify.app', ip } = {}) {
-  const headers = { 'Content-Type': 'application/json', Origin: origin }
+  const headers = { 'Content-Type': 'application/json', Origin: origin, 'X-Customer-ID': '11111111-1111-4111-8111-111111111111' }
   if (ip) headers['CF-Connecting-IP'] = ip
   return new Request('https://worker.example/api/shipping/quote', {
     method: 'POST',
@@ -58,6 +59,7 @@ function makeFetch({ products, settings, frenetResult, frenetStatus = 200, onFre
 async function quote({ request = makeRequest(), fetchImpl = makeFetch(), logger } = {}) {
   return handleShippingQuote(request, env, {
     fetchImpl,
+    validateReservations: async () => true,
     logInvalidProduct: logger ?? (() => {}),
   })
 }
@@ -204,11 +206,12 @@ test('accepts one Frenet service object and parses comma decimal prices', async 
 })
 
 test('returns the safe error when every Frenet service has Error true', async () => {
-  const { result: response, entries } = await captureErrors(() => handleShippingQuote(makeRequest(), env, {
+  const { result: response, entries } = await captureErrors(() => handleShippingQuote(makeRequest(), { ...env, DB: {} }, {
     fetchImpl: makeFetch({ frenetResult: { ShippingSevicesArray: [
       { Error: true, ServiceDescription: 'PAC', Msg: 'Sem cobertura' },
       { Error: true, ServiceDescription: 'SEDEX', Msg: 'Indisponível' },
     ] } }),
+    validateReservations: async () => true,
     logInvalidProduct: () => {},
   }))
   assert.equal(response.status, 503)
@@ -306,6 +309,17 @@ test('rejects products whose status is not available before calling Frenet', asy
   assert.equal(calls, 0)
 })
 
+test('rejects a shipping quote when the bags are not reserved by this browser', async () => {
+  const response = await handleShippingQuote(makeRequest(), { ...env, DB: {} }, {
+    validateReservations: async () => false,
+    fetchImpl: async () => { throw new Error('upstream should not be called') },
+  })
+  assert.equal(response.status, 409)
+  assert.deepEqual(await response.json(), {
+    error: 'Uma ou mais bolsas não estão reservadas por este navegador.',
+  })
+})
+
 test('rejects a missing product weight and logs only the product ID', async () => {
   const logArgs = []
   const response = await quote({
@@ -381,7 +395,7 @@ test('rejects zero weight, price, box dimensions, or box weight safely', async (
 test('rejects oversized request bodies', async () => {
   const request = new Request('https://worker.example/api/shipping/quote', {
     method: 'POST',
-    headers: { Origin: 'https://poucas-i-boas.netlify.app' },
+    headers: { Origin: 'https://poucas-i-boas.netlify.app', 'X-Customer-ID': '11111111-1111-4111-8111-111111111111' },
     body: 'x'.repeat(16 * 1024 + 1),
   })
   const response = await quote({ request })

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { formatPrice } from '../data/products.js'
 import { productMedia } from '../data/productMedia.js'
 
-function ProductDetailsDialog({ product, settings, canAddToCart, isInCart, onClose, onAddToCart, onOpenCart, onContinueShopping }) {
+function ProductDetailsDialog({ product, settings, canAddToCart, isInCart, isReserving, onClose, onAddToCart, onOpenCart, onContinueShopping }) {
   const dialogRef = useRef(null)
   const status = product.status ?? 'available'
   const isAvailable = status === 'available'
@@ -13,6 +13,7 @@ function ProductDetailsDialog({ product, settings, canAddToCart, isInCart, onClo
   ]
   const [activeMedia, setActiveMedia] = useState({ type: 'image', ...gallery[0] })
   const [added, setAdded] = useState(false)
+  const [actionError, setActionError] = useState('')
 
   useEffect(() => {
     const dialog = dialogRef.current
@@ -22,8 +23,11 @@ function ProductDetailsDialog({ product, settings, canAddToCart, isInCart, onClo
     }
   }, [])
 
-  function addToCart() {
-    if (onAddToCart(product)) setAdded(true)
+  async function addToCart() {
+    setActionError('')
+    const result = await onAddToCart(product)
+    if (result?.success) setAdded(true)
+    else setActionError(result?.error || 'Não foi possível reservar esta bolsa agora.')
   }
 
   return (
@@ -100,16 +104,17 @@ function ProductDetailsDialog({ product, settings, canAddToCart, isInCart, onClo
               Já está no carrinho
             </button>
           ) : isAvailable ? (
-            <button className="primary-action" type="button" onClick={addToCart} disabled={!canAddToCart}>
-              {canAddToCart ? 'Adicionar ao carrinho' : 'Disponibilidade indisponível'}
+            <button className="primary-action" type="button" onClick={addToCart} disabled={!canAddToCart || isReserving}>
+              {isReserving ? 'Reservando…' : canAddToCart ? 'Adicionar ao carrinho' : 'Disponibilidade indisponível'}
             </button>
           ) : (
             <p className={`product-status-message is-${status}`} role="status">
               {status === 'sold'
                 ? 'Esta peça já foi vendida e não está disponível para compra.'
-                : 'Esta peça está reservada no momento.'}
+                : 'Esta bolsa está reservada no momento. Tente novamente mais tarde.'}
             </p>
           )}
+          {actionError && <p className="product-status-message" role="alert">{actionError}</p>}
           {(added || isInCart) && (
             <div className="added-confirmation" role="status">
               <span>{isInCart ? `${product.name} já está no carrinho.` : `${product.name} foi adicionada ao carrinho.`}</span>

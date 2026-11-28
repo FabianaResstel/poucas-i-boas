@@ -9,7 +9,7 @@ const localOrigin = 'http://localhost:5173'
 async function sendQuoteRequest(origin, env = {}) {
   return worker.fetch(new Request(quotePath, {
     method: 'POST',
-    headers: { Origin: origin, 'Content-Type': 'application/json' },
+    headers: { Origin: origin, 'Content-Type': 'application/json', 'X-Customer-ID': '11111111-1111-4111-8111-111111111111' },
     body: JSON.stringify({ cep: '01310100', items: [{ productId: 'bag-01', quantity: 1 }] }),
   }), env)
 }
