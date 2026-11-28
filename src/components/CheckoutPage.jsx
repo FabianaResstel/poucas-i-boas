@@ -7,7 +7,9 @@ const paymentMethods = [
   { id: 'pix', label: 'Pix', description: 'Pague com Pix.' },
 ]
 
-const shippingApiUrl = 'https://poucas-i-boas-api.poucaseboaswebsite.workers.dev'
+const shippingApiUrl = import.meta.env.DEV
+  ? 'http://localhost:8787'
+  : 'https://poucas-i-boas-api.poucaseboaswebsite.workers.dev'
 
 function formatCep(value) {
   const digits = value.replace(/\D/g, '').slice(0, 8)

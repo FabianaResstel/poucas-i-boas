@@ -6,11 +6,6 @@
   "workers_dev": true,
   "keep_vars": false,
   "vars": {
-    "MELHOR_ENVIO_SANDBOX_CLIENT_ID": "13822",
-    "MELHOR_ENVIO_SANDBOX_REDIRECT_URI": "https://poucas-i-boas-api.poucaseboaswebsite.workers.dev/api/melhor-envio/callback",
-    "MELHOR_ENVIO_SUPPORT_EMAIL": "codetravelgive@gmail.com",
-    // Legacy dashboard variable retained for the old integration; the Frenet quote route does not read it.
-    "SELLER_CEP": "29090030",
     "NETLIFY_BASE_URL": "https://poucas-i-boas.netlify.app",
   },
   "ratelimits": [
@@ -30,12 +25,4 @@
       "enabled": true,
     },
   },
-  "d1_databases": [
-    {
-      "binding": "DB",
-      "database_name": "poucas-i-boas-integrations",
-      "database_id": "2982034f-d52c-44ea-96b6-c9b595fdb5a7",
-      "migrations_dir": "cloudflare/migrations",
-    },
-  ],
 }

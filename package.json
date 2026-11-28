@@ -7,9 +7,8 @@
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
-    "worker:dev": "wrangler dev",
-    "worker:deploy": "wrangler deploy",
-    "worker:db:migrate": "wrangler d1 migrations apply poucas-i-boas-integrations --remote"
+    "worker:dev": "wrangler dev --var LOCAL_DEV_ORIGIN:http://localhost:5173",
+    "worker:deploy": "wrangler deploy"
   },
   "dependencies": {
     "@netlify/blobs": "^11.1.9",
