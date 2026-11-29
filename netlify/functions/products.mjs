@@ -1,6 +1,11 @@
 import { getDatabase } from '@netlify/database'
 import { getUser } from '@netlify/identity'
-import { canSetSoldWithGenericWrite } from '../lib/product-status.mjs'
+import {
+  canSetAvailableWithGenericWrite,
+  canSetSoldWithGenericWrite,
+  paidOrderBlocksAvailable,
+  productHasPaidOrder,
+} from '../lib/product-status.mjs'
 
 const db = getDatabase()
 
@@ -79,11 +84,18 @@ export default async function productsHandler(request) {
     const validationError = validateProduct(product, { requiresId: request.method === 'PUT' })
     if (validationError) return json({ error: validationError }, 400)
 
-    const [currentProduct] = request.method === 'PUT' && product.status === 'sold'
+    const [currentProduct] = request.method === 'PUT'
       ? await db.sql`SELECT status FROM products WHERE id = ${product.id.trim()}`
       : [null]
     if (!canSetSoldWithGenericWrite(request.method, product.status, currentProduct?.status)) {
       return json({ error: 'Use a ação protegida para marcar a bolsa como vendida.' }, 409)
+    }
+    const requestedStatus = product.status ?? 'available'
+    const hasPaidOrder = request.method === 'PUT' && requestedStatus === 'available' && currentProduct?.status === 'sold'
+      ? await productHasPaidOrder(db.pool, product.id.trim())
+      : false
+    if (!canSetAvailableWithGenericWrite(requestedStatus, currentProduct?.status, hasPaidOrder)) {
+      return json({ error: paidOrderBlocksAvailable }, 409)
     }
 
     const id = typeof product.id === 'string' && product.id.trim()

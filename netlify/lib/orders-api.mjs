@@ -16,7 +16,17 @@ const fulfillmentStatuses = new Set([
   'Cancelado',
 ])
 const pendingStatuses = ['aguardando_pix', 'aguardando_cartao']
+const closedPaymentStatuses = ['cancelado', 'expirado']
+// Statuses the seller may pick by hand, and only once payment is `pago`.
+const manualFulfillmentStatuses = new Set(['Em preparação', 'Enviado', 'Entregue'])
 const latePixUnavailable = 'Bolsa não está mais disponível – devolva o Pix ao cliente'
+const cardPaymentInProgress = 'Pagamento por cartão em andamento'
+const fulfillmentErrors = {
+  automatic: 'O status "Aguardando pagamento" muda sozinho e não pode ser escolhido.',
+  useCancel: 'Para cancelar, use o botão Cancelar pedido.',
+  closed: 'Pedido cancelado ou expirado não pode ser alterado.',
+  unpaid: 'Confirme o pagamento antes de mudar o status do pedido.',
+}
 
 function json(data, status = 200) {
   return Response.json(data, {
@@ -340,14 +350,22 @@ async function changeFulfillment(pool, body) {
   if (!isSafeId(body?.orderId) || !fulfillmentStatuses.has(body?.orderStatus)) {
     return fixedError(400, 'Status do pedido inválido.')
   }
-  const { rows } = await pool.query(`
-    UPDATE orders SET order_status = $2, updated_at = NOW()
-    WHERE id = $1 AND order_status IS DISTINCT FROM $2 RETURNING *
-  `, [body.orderId, body.orderStatus])
-  if (rows[0]) return json({ order: adminOrder(rows[0]), idempotent: false })
-  const { rows: existing } = await pool.query('SELECT * FROM orders WHERE id = $1', [body.orderId])
-  if (!existing[0]) return fixedError(404, 'Pedido não encontrado.')
-  return json({ order: adminOrder(existing[0]), idempotent: true })
+  return withTransaction(pool, async (client) => {
+    const row = await lockOrder(client, body.orderId)
+    if (!row) return fixedError(404, 'Pedido não encontrado.')
+    if (row.order_status === body.orderStatus) return json({ order: adminOrder(row), idempotent: true })
+    if (body.orderStatus === 'Aguardando pagamento') return fixedError(409, fulfillmentErrors.automatic)
+    if (body.orderStatus === 'Cancelado') return fixedError(409, fulfillmentErrors.useCancel)
+    if (closedPaymentStatuses.includes(row.payment_status)) return fixedError(409, fulfillmentErrors.closed)
+    if (row.payment_status !== 'pago' || !manualFulfillmentStatuses.has(body.orderStatus)) {
+      return fixedError(409, fulfillmentErrors.unpaid)
+    }
+    const { rows } = await client.query(`
+      UPDATE orders SET order_status = $2, updated_at = NOW()
+      WHERE id = $1 RETURNING *
+    `, [row.id, body.orderStatus])
+    return json({ order: adminOrder(rows[0]), idempotent: false })
+  })
 }
 
 async function confirmPix(pool, body, checkAvailability) {
@@ -406,6 +424,12 @@ async function cancelDashboardOrder(pool, body) {
     const row = await lockOrder(client, body.orderId)
     if (!row) return fixedError(404, 'Pedido não encontrado.')
     if (row.payment_status === 'pago') return fixedError(409, 'Não é possível cancelar um pedido pago por esta ação.')
+    if (row.payment_method === 'card') {
+      // The customer can still pay an open Stripe session; Stripe expiry/cron release the bag.
+      if (pendingStatuses.includes(row.payment_status)) return fixedError(409, cardPaymentInProgress)
+      // Already closed card order: nothing to do, and keep the customer's normal reservation.
+      return json({ order: adminOrder(row), idempotent: true, reservationAction: null })
+    }
     if (row.payment_status === 'cancelado') return json({
       order: adminOrder(row),
       idempotent: true,
@@ -415,7 +439,7 @@ async function cancelDashboardOrder(pool, body) {
     if (result.error) return fixedError(409, result.error)
     return json({
       order: adminOrder(result.row),
-      idempotent: false,
+      idempotent: !result.changed,
       reservationAction: reservationRelease((row.items ?? []).map((item) => item.productId), row.id),
     })
   })
@@ -437,7 +461,7 @@ async function markSold(pool, body) {
       FOR UPDATE
     `, [JSON.stringify([{ productId: body.productId }]), pendingStatuses])
     if (openOrders.some((order) => order.payment_status === 'aguardando_cartao')) {
-      return fixedError(409, 'Pagamento por cartão em andamento')
+      return fixedError(409, cardPaymentInProgress)
     }
     if (openOrders.length > 1) return fixedError(409, 'Há mais de um pedido aberto para esta bolsa.')
 

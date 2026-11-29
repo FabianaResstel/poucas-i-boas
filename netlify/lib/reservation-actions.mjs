@@ -16,6 +16,29 @@ export function getReservationWorkerEndpoint(path, env = process.env) {
   }
 }
 
+// Asks the Worker whether a late Pix order's bags are still free (and claims them briefly).
+// Missing configuration or Worker errors throw, so confirmation fails closed with 503.
+export async function checkLatePixAvailability({ orderId, productIds }, {
+  env = process.env,
+  fetchImpl = fetch,
+} = {}) {
+  const endpoint = getReservationWorkerEndpoint('/api/internal/reservations/late-pix-check', env)
+  const workerSecret = env.WORKER_SHARED_SECRET
+  if (!endpoint || !workerSecret) throw new Error('Late Pix availability check is not configured.')
+  const response = await fetchImpl(endpoint, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Worker-Secret': workerSecret,
+    },
+    body: JSON.stringify({ orderId, productIds }),
+    signal: AbortSignal.timeout(5000),
+  })
+  if (!response.ok) throw new Error('Late Pix availability check failed.')
+  const result = await response.json()
+  return result?.available === true
+}
+
 export async function forwardReservationAction(response, {
   env = process.env,
   fetchImpl = fetch,

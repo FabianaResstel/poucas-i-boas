@@ -4,7 +4,12 @@ import path from 'node:path'
 import test from 'node:test'
 import pg from 'pg'
 import { createOrdersApi } from '../lib/orders-api.mjs'
-import { canSetSoldWithGenericWrite } from '../lib/product-status.mjs'
+import {
+  canSetAvailableWithGenericWrite,
+  canSetSoldWithGenericWrite,
+  productHasPaidOrder,
+} from '../lib/product-status.mjs'
+import { checkLatePixAvailability } from '../lib/reservation-actions.mjs'
 
 const workerSecret = 'local-only-worker-secret'
 const customerData = {
@@ -356,6 +361,208 @@ test('late Pix confirmation succeeds only when the Worker availability hook perm
     assert.equal(rows[0].payment_status, 'aguardando_pix')
   } finally {
     await cleanup(pool, orderIds, productIds)
+  }
+})
+
+// ---- 5H Part 1: server rules for the dashboard ----
+
+const adminUser = async () => ({ roles: ['admin'] })
+
+function dashboardAction(api, body) {
+  return api.dashboard(request('/api/admin/orders', 'PATCH', body))
+}
+
+async function createOrder(api, order) {
+  const created = await api.internal(request('/api/internal/orders', 'POST', { action: 'create', order }))
+  assert.equal(created.status, 201)
+}
+
+async function savedStatuses(pool, orderId) {
+  const { rows } = await pool.query('SELECT payment_status, order_status FROM orders WHERE id = $1', [orderId])
+  return rows[0]
+}
+
+test('5H: a sold bag can go back to available only when it has no paid order', () => {
+  assert.equal(canSetAvailableWithGenericWrite('available', 'sold', true), false)
+  assert.equal(canSetAvailableWithGenericWrite('available', 'sold', false), true)
+  assert.equal(canSetAvailableWithGenericWrite('available', 'available', true), true)
+  assert.equal(canSetAvailableWithGenericWrite('sold', 'sold', true), true)
+})
+
+test('5H: the dashboard orders function wires the late Pix availability check', async () => {
+  const source = await readFile(path.resolve('netlify/functions/admin-orders.mjs'), 'utf8')
+  assert.match(source, /checkLatePixAvailability:\s*\(input\)\s*=>\s*checkLatePixAvailability\(input\)/)
+})
+
+test('5H: late Pix availability helper calls only the local Worker hook and fails closed', async () => {
+  const env = { CONTEXT: 'dev', RESERVATION_WORKER_URL: 'http://localhost:8787', WORKER_SHARED_SECRET: workerSecret }
+  const calls = []
+  const fakeFetch = (available, ok = true) => async (url, init) => {
+    calls.push({ url: String(url), init })
+    return Response.json({ available }, { status: ok ? 200 : 503 })
+  }
+  const input = { orderId: 'order-1', productIds: ['bag-1'] }
+  assert.equal(await checkLatePixAvailability(input, { env, fetchImpl: fakeFetch(true) }), true)
+  assert.equal(await checkLatePixAvailability(input, { env, fetchImpl: fakeFetch(false) }), false)
+  assert.equal(calls[0].url, 'http://localhost:8787/api/internal/reservations/late-pix-check')
+  assert.equal(calls[0].init.headers['X-Worker-Secret'], workerSecret)
+  assert.deepEqual(JSON.parse(calls[0].init.body), input)
+  await assert.rejects(checkLatePixAvailability(input, { env, fetchImpl: fakeFetch(true, false) }))
+  await assert.rejects(checkLatePixAvailability(input, { env: { ...env, WORKER_SHARED_SECRET: '' }, fetchImpl: fakeFetch(true) }))
+  await assert.rejects(checkLatePixAvailability(input, {
+    env: { ...env, RESERVATION_WORKER_URL: 'https://example.invalid' },
+    fetchImpl: fakeFetch(true),
+  }))
+  assert.equal(calls.length, 3)
+})
+
+test('5H: late Pix confirmation is refused when the bag was sold, and fails closed when the Worker is down', async (t) => {
+  const pool = await localPool(t)
+  if (!pool) return
+  const productIds = [crypto.randomUUID(), crypto.randomUUID()]
+  const orderIds = [crypto.randomUUID(), crypto.randomUUID()]
+  let hookCalls = 0
+  try {
+    await addProducts(pool, productIds)
+    const past = new Date(Date.now() - 1000).toISOString()
+    const soldApi = createOrdersApi({
+      pool, workerSecret, getUser: adminUser,
+      checkLatePixAvailability: async () => { hookCalls += 1; return true },
+    })
+    const downApi = createOrdersApi({
+      pool, workerSecret, getUser: adminUser,
+      checkLatePixAvailability: async () => { throw new Error('Worker down') },
+    })
+    await createOrder(soldApi, makeOrder({ id: orderIds[0], productIds: [productIds[0]], method: 'pix', expiresAt: past }))
+    await createOrder(soldApi, makeOrder({ id: orderIds[1], productIds: [productIds[1]], method: 'pix', expiresAt: past }))
+    await pool.query("UPDATE products SET status = 'sold' WHERE id = $1", [productIds[0]])
+
+    const sold = await dashboardAction(soldApi, { action: 'confirm_pix', orderId: orderIds[0] })
+    assert.equal(sold.status, 409)
+    assert.deepEqual(await responseBody(sold), { error: 'Bolsa não está mais disponível – devolva o Pix ao cliente' })
+    assert.equal(hookCalls, 0)
+
+    const down = await dashboardAction(downApi, { action: 'confirm_pix', orderId: orderIds[1] })
+    assert.equal(down.status, 503)
+    for (const orderId of orderIds) {
+      assert.deepEqual(await savedStatuses(pool, orderId), { payment_status: 'aguardando_pix', order_status: 'Aguardando pagamento' })
+    }
+  } finally {
+    await cleanup(pool, orderIds, productIds)
+  }
+})
+
+test('5H: seller cancels a Pix order (hold released) but cannot cancel an open card order', async (t) => {
+  const pool = await localPool(t)
+  if (!pool) return
+  const productIds = [crypto.randomUUID(), crypto.randomUUID(), crypto.randomUUID()]
+  const [pixId, cardId, cardClosedId] = [crypto.randomUUID(), crypto.randomUUID(), crypto.randomUUID()]
+  try {
+    await addProducts(pool, productIds)
+    const api = createOrdersApi({ pool, workerSecret, getUser: adminUser })
+    await createOrder(api, makeOrder({ id: pixId, productIds: [productIds[0]], method: 'pix' }))
+    await createOrder(api, makeOrder({ id: cardId, productIds: [productIds[1]], method: 'card' }))
+    await createOrder(api, makeOrder({ id: cardClosedId, productIds: [productIds[2]], method: 'card' }))
+
+    const pixCancel = await dashboardAction(api, { action: 'cancel', orderId: pixId })
+    const pixBody = await responseBody(pixCancel)
+    assert.equal(pixCancel.status, 200)
+    assert.equal(pixBody.idempotent, false)
+    assert.deepEqual(pixBody.reservationAction, { type: 'release', productIds: [productIds[0]], orderId: pixId })
+    assert.deepEqual(await savedStatuses(pool, pixId), { payment_status: 'cancelado', order_status: 'Cancelado' })
+    const pixAgain = await responseBody(await dashboardAction(api, { action: 'cancel', orderId: pixId }))
+    assert.equal(pixAgain.idempotent, true)
+
+    const cardCancel = await dashboardAction(api, { action: 'cancel', orderId: cardId })
+    assert.equal(cardCancel.status, 409)
+    assert.deepEqual(await responseBody(cardCancel), { error: 'Pagamento por cartão em andamento' })
+    assert.deepEqual(await savedStatuses(pool, cardId), { payment_status: 'aguardando_cartao', order_status: 'Aguardando pagamento' })
+
+    // Customer already left Stripe (cancel return): repeat is safe and keeps her normal reservation.
+    await api.internal(request('/api/internal/orders', 'PATCH', { action: 'cancel', orderId: cardClosedId }))
+    const closedCancel = await responseBody(await dashboardAction(api, { action: 'cancel', orderId: cardClosedId }))
+    assert.equal(closedCancel.idempotent, true)
+    assert.equal(closedCancel.reservationAction, null)
+
+    // Refused confirmations: a card order and a cancelled Pix order.
+    assert.equal((await dashboardAction(api, { action: 'confirm_pix', orderId: cardId })).status, 409)
+    assert.equal((await dashboardAction(api, { action: 'confirm_pix', orderId: pixId })).status, 409)
+  } finally {
+    await cleanup(pool, [pixId, cardId, cardClosedId], productIds)
+  }
+})
+
+test('5H: fulfillment changes follow the payment rules', async (t) => {
+  const pool = await localPool(t)
+  if (!pool) return
+  const productIds = [crypto.randomUUID(), crypto.randomUUID(), crypto.randomUUID()]
+  const [unpaidId, paidId, cancelledId, expiredId] = [crypto.randomUUID(), crypto.randomUUID(), crypto.randomUUID(), crypto.randomUUID()]
+  try {
+    await addProducts(pool, productIds)
+    const api = createOrdersApi({ pool, workerSecret, getUser: adminUser })
+    await createOrder(api, makeOrder({ id: unpaidId, productIds: [productIds[0]], method: 'pix' }))
+    await createOrder(api, makeOrder({ id: paidId, productIds: [productIds[1]], method: 'pix' }))
+    await createOrder(api, makeOrder({ id: cancelledId, productIds: [productIds[2]], method: 'pix' }))
+    await createOrder(api, makeOrder({ id: expiredId, method: 'pix' }))
+    assert.equal((await dashboardAction(api, { action: 'confirm_pix', orderId: paidId })).status, 200)
+    assert.equal((await dashboardAction(api, { action: 'cancel', orderId: cancelledId })).status, 200)
+    await api.internal(request('/api/internal/orders', 'PATCH', { action: 'expire', orderId: expiredId }))
+
+    const change = async (orderId, orderStatus) => {
+      const response = await dashboardAction(api, { action: 'fulfillment', orderId, orderStatus })
+      return { status: response.status, body: await responseBody(response) }
+    }
+
+    // Allowed: paid order moves between Em preparação, Enviado and Entregue (also back, to fix mistakes).
+    for (const status of ['Enviado', 'Entregue', 'Enviado', 'Em preparação']) {
+      const result = await change(paidId, status)
+      assert.equal(result.status, 200)
+      assert.equal(result.body.order.orderStatus, status)
+      assert.equal(result.body.idempotent, false)
+    }
+    assert.equal((await change(paidId, 'Em preparação')).body.idempotent, true)
+
+    // Refused.
+    const refusals = [
+      [unpaidId, 'Enviado', 'Confirme o pagamento antes de mudar o status do pedido.'],
+      [unpaidId, 'Em preparação', 'Confirme o pagamento antes de mudar o status do pedido.'],
+      [unpaidId, 'Cancelado', 'Para cancelar, use o botão Cancelar pedido.'],
+      [paidId, 'Cancelado', 'Para cancelar, use o botão Cancelar pedido.'],
+      [paidId, 'Aguardando pagamento', 'O status "Aguardando pagamento" muda sozinho e não pode ser escolhido.'],
+      [cancelledId, 'Em preparação', 'Pedido cancelado ou expirado não pode ser alterado.'],
+      [expiredId, 'Enviado', 'Pedido cancelado ou expirado não pode ser alterado.'],
+    ]
+    for (const [orderId, status, error] of refusals) {
+      const result = await change(orderId, status)
+      assert.equal(result.status, 409, `${status} should be refused`)
+      assert.deepEqual(result.body, { error })
+    }
+    assert.equal((await change(paidId, 'Perdido')).status, 400)
+    assert.deepEqual(await savedStatuses(pool, unpaidId), { payment_status: 'aguardando_pix', order_status: 'Aguardando pagamento' })
+    assert.deepEqual(await savedStatuses(pool, cancelledId), { payment_status: 'cancelado', order_status: 'Cancelado' })
+  } finally {
+    await cleanup(pool, [unpaidId, paidId, cancelledId, expiredId], productIds)
+  }
+})
+
+test('5H: paid-order lookup used by the product PUT guard', async (t) => {
+  const pool = await localPool(t)
+  if (!pool) return
+  const productIds = [crypto.randomUUID(), crypto.randomUUID(), crypto.randomUUID()]
+  const [paidId, cancelledId] = [crypto.randomUUID(), crypto.randomUUID()]
+  try {
+    await addProducts(pool, productIds)
+    const api = createOrdersApi({ pool, workerSecret, getUser: adminUser })
+    await createOrder(api, makeOrder({ id: paidId, productIds: [productIds[0]], method: 'pix' }))
+    await createOrder(api, makeOrder({ id: cancelledId, productIds: [productIds[1]], method: 'pix' }))
+    assert.equal((await dashboardAction(api, { action: 'confirm_pix', orderId: paidId })).status, 200)
+    assert.equal((await dashboardAction(api, { action: 'cancel', orderId: cancelledId })).status, 200)
+
+    assert.equal(await productHasPaidOrder(pool, productIds[0]), true)
+    assert.equal(await productHasPaidOrder(pool, productIds[1]), false)
+    assert.equal(await productHasPaidOrder(pool, productIds[2]), false)
+  } finally {
+    await cleanup(pool, [paidId, cancelledId], productIds)
   }
 })
 

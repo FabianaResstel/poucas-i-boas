@@ -14,8 +14,8 @@ Last updated: 2026-11-29. Full spec: `docs/task5-payments-spec.md`.
 
 ## Current test result
 
-`npm test` (runs test files one at a time): **114 passed, 0 failed, 0 skipped.**
-The Netlify DB tests need the local database running (start Netlify Dev on localhost:8889 first).
+`npm test` (runs test files one at a time): **121 passed, 0 failed, 0 skipped** (after 5H Part 1).
+The Netlify DB tests need the local database running: start Netlify Dev first (`netlify dev --port 8889 --offline`), otherwise those tests show as skipped.
 
 ## Migrations applied locally
 
@@ -23,17 +23,77 @@ The Netlify DB tests need the local database running (start Netlify Dev on local
 - D1 `--local`: `0001` through `0005`.
 - Nothing applied remotely or in production.
 
+## 5H — dashboard integration (in progress)
+
+### Findings (planning step)
+
+- The dashboard never called an order PUT. The Pedidos list starts empty (`useState([])`, nothing loads it) and the status dropdown only changes React state.
+- The only old PUT is `PUT /api/products`, used by `markSold()` and by Editar → Vendida in `saveProduct()` (`src/components/OwnerDashboard.jsx`). The server already refuses setting `sold` that way (409), so **Marcar vendida is broken today** until Part 2.
+- `pendingCount` counts the label `'Aguardando confirmação'`, which no real order has.
+- Decision: keep `PUT /api/products` (needed to edit name/price/photos) with its restrictions.
+
+### API the dashboard must use (Netlify Identity `admin` role, cookie)
+
+- `GET /api/admin/orders` → `{ orders: [...] }` with `id`, `orderNumber`, `paymentMethod`, `paymentStatus`, `orderStatus`, cents amounts, `shippingOption`, `items`, customer name/email/phone/address, `createdAt`/`updatedAt`.
+- `POST`/`PATCH /api/admin/orders` body:
+  - `{ action: 'fulfillment', orderId, orderStatus }`
+  - `{ action: 'confirm_pix', orderId }` → `pago` + "Em preparação", bags sold, hold released.
+  - `{ action: 'cancel', orderId }` → Pix only; `cancelado` + "Cancelado", hold released.
+  - Response `{ order, idempotent, reservationAction }` or `{ error }` (400/404/409/500/503). A 503 after a release failure is safe to retry.
+- `POST /api/admin/products/mark-sold` with `{ productId }`: open Pix order → confirmed; open card order → 409 "Pagamento por cartão em andamento"; no order → bag sold.
+
+### Rules (server, done in Part 1)
+
+- Pix confirm: allowed while `aguardando_pix`; late (after 24h hold / `expirado`) only if the bag is still `available` and the Worker hook says it is free, otherwise 409 "Bolsa não está mais disponível – devolva o Pix ao cliente". Worker down → 503.
+- Pix cancel: allowed unless `pago`; releases the hold; repeat is safe.
+- Card orders: the seller cannot confirm or cancel them. Open card order → 409 "Pagamento por cartão em andamento". Already closed card order → idempotent, no release.
+  - Checked: abandoned/expired Stripe sessions are handled automatically. Webhook `checkout.session.expired` → order `expirado`/"Cancelado" + bags released. Cron (every 5 min, only when `PAYMENTS_MODE` is not `off`) asks Stripe about expired card holds: paid → mark paid; expired → expire + release; unknown → keeps the hold and retries. Customer "cancel" return → `cancelado`, bag goes back to her normal reservation.
+- Fulfillment: "Em preparação" / "Enviado" / "Entregue" only when `pago` (moving between them is allowed, also back). "Aguardando pagamento" never by hand. "Cancelado" only through the cancel action. `cancelado`/`expirado` orders cannot change. Same status again → idempotent 200.
+- `PUT /api/products`: cannot set `sold` (use mark-sold); cannot set a sold bag back to `available` when a paid order contains it (409 "Esta bolsa tem um pedido pago. Não é possível voltar para \"Disponível\".").
+
+### Part 1 — server fixes + API tests: DONE
+
+- Gap 1: `admin-orders.mjs` now passes `checkLatePixAvailability` (shared helper moved to `netlify/lib/reservation-actions.mjs`; `internal-orders.mjs` uses the same helper).
+- Gap 2: `cancelDashboardOrder` refuses open card orders.
+- Gap 3: `changeFulfillment` runs in a transaction with the rules above.
+- Gap 4: `products.mjs` PUT guard with `canSetAvailableWithGenericWrite` / `productHasPaidOrder` (`netlify/lib/product-status.mjs`).
+- Tests added in `netlify/tests/orders-api-5c.test.mjs` (7 new): available-guard rules, late Pix wiring + helper (local Worker only, fails closed), late Pix refused when sold / 503 when Worker down, Pix cancel vs card cancel refused + refused confirmations, fulfillment allowed/refused table, paid-order lookup.
+  - Note: Gap 4 is tested through its helper functions, not through a real HTTP call to `products.mjs` (that module connects to the DB on import). Check it by hand in Part 2 with Netlify Dev.
+
+### Part 2 — dashboard UI + React tests: TO DO
+
+1. New helper `src/data/admin-orders.js` (no React): `allowedActions(order)` (which buttons and which dropdown choices), and `loadOrders`, `confirmPix`, `cancelOrder`, `setFulfillment`, `markProductSold` taking an injectable `fetch`.
+2. `OwnerDashboard.jsx`:
+   - Load `GET /api/admin/orders` together with products/settings.
+   - Each order: PB number, bags (item snapshots), totals from cents, shipping, customer contact/address, payment and order status. Remove the "exemplo" chip.
+   - "Confirmar Pix" and "Cancelar pedido" buttons only for Pix orders waiting for payment (or `expirado` Pix for late confirm), with a confirm popup.
+   - Dropdown saves via `fulfillment`, shows only allowed choices; disabled for unpaid/cancelled orders.
+   - "Marcar vendida" → `POST /api/admin/products/mark-sold`, then reload products/orders.
+   - Editar → Vendida: save other fields with PUT (keep the old status), then call mark-sold.
+   - "Aguardando Pix" count and "Precisa de atenção" from real `aguardando_pix` orders.
+   - Show server errors (Portuguese) in the notice.
+3. Tests: React SSR tests (same style as `src/components/payment-pages.test.js`) for buttons per order state (Pix waiting, card waiting, paid, cancelled) and dropdown choices; helper tests with a fake `fetch` (right route/body, error text shown).
+4. Run `npm test` (Netlify Dev running), then hand check the dashboard on localhost:8889.
+
 ## Next
 
-- 5H: dashboard integration (see spec).
+- 5H Part 2 (above).
 - 5I: release readiness and the single Netlify push (order in `CLAUDE.md`).
 
 ## Later
 
 - Friendly Portuguese error instead of "Failed to fetch" on order pages.
 - Token visible in the address bar.
-- Update the spec docs for 5G.
+- Update the spec docs for 5G and 5H (card orders: no seller cancel; fulfillment rules; product PUT guard).
 - 5I hand checks:
   - Scan a test Pix QR with a bank app (name, city, amount).
   - Open a `/pedido` link on a phone.
   - Real local Stripe TEST flow.
+- 5I Worker config (checked 2026-11-29): `wrangler.jsonc` has `keep_vars: false` and no `PAYMENTS_MODE`, `MARK_SOLD_MODE` or `NETLIFY_ORDERS_BASE_URL`. Because of `keep_vars: false`, any plain var set only in the Cloudflare dashboard is removed on deploy (secrets stay).
+  - `PAYMENTS_MODE` missing → Worker treats it as `off` (`cloudflare/orders.mjs` `getPaymentsMode`): new order/payment routes fail closed. Proposed: add `"PAYMENTS_MODE": "off"` to `vars`; later `test`, then `live` (each switch = Worker deploy only).
+  - `MARK_SOLD_MODE` missing → normal (not dry-run). Danger: `dry-run` also marks the Worker as "local", so production order writes would be refused. Never `dry-run` in production.
+  - `MARK_SOLD_MODE=live` checked in code: **"live" is not a named value.** The code only checks `=== 'dry-run'` (`cloudflare/orders.mjs` `isLocalWorkerRuntime`, `sendInternalWrite`). Any other value, including `live`, unset, or a typo, means normal mode. So `live` works, but only because it is "not dry-run". Proposed: leave it unset in production, or add strict validation (`dry-run` | `live`) in 5I.
+  - `NETLIFY_ORDERS_BASE_URL` missing → falls back to `NETLIFY_BASE_URL` (`https://poucas-i-boas.netlify.app`), which is correct. Proposed: leave it unset in production (only used locally).
+  - Also check: `LOCAL_DEV_ORIGIN` never set in production; Netlify needs `RESERVATION_WORKER_URL` (https Worker URL) and `WORKER_SHARED_SECRET` (Functions scope).
+  - The cron only runs when `PAYMENTS_MODE` is not `off`, so card/Pix holds are only auto-released after switching to `test`/`live`.
+- 5I docs: update `PROJECT_STATUS.md` (still describes the pre-Task 5 preview state) and `.dev.vars.example` (only lists `FRENET_TOKEN`; add `WORKER_SHARED_SECRET`, `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `PAYMENTS_MODE`, `MARK_SOLD_MODE`, `NETLIFY_ORDERS_BASE_URL` with placeholders only, never real values).
