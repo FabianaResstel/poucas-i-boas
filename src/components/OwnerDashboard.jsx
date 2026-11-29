@@ -470,6 +470,8 @@ function OwnerDashboard({ onSignOut }) {
                   <h2>Pix</h2>
                   <label>Chave Pix<input value={settings.pixKey} onChange={(event) => setSettings({ ...settings, pixKey: event.target.value })} /></label>
                   <label>Nome que aparece ao pagador<input value={settings.pixRecipient} onChange={(event) => setSettings({ ...settings, pixRecipient: event.target.value })} placeholder="Nome da titular da chave" /></label>
+                  <label>Cidade para o QR Code Pix<input value={settings.pixCity} onChange={(event) => setSettings({ ...settings, pixCity: event.target.value })} /></label>
+                  <label>WhatsApp da loja<input type="tel" value={settings.sellerWhatsapp} onChange={(event) => setSettings({ ...settings, sellerWhatsapp: event.target.value })} placeholder="DDD e número com código do país" /></label>
                   <h2>Envio</h2>
                   <label>CEP de origem<input value={settings.originCep} onChange={(event) => setSettings({ ...settings, originCep: event.target.value })} /></label>
                   <div className="owner-form-grid owner-dimensions"><label>Comprimento (cm)<input type="number" value={settings.boxLength} onChange={(event) => setSettings({ ...settings, boxLength: event.target.value })} /></label><label>Largura (cm)<input type="number" value={settings.boxWidth} onChange={(event) => setSettings({ ...settings, boxWidth: event.target.value })} /></label><label>Altura (cm)<input type="number" value={settings.boxHeight} onChange={(event) => setSettings({ ...settings, boxHeight: event.target.value })} /></label></div>
