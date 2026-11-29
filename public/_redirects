@@ -1,1 +1,4 @@
 /admin  /index.html  200
+/checkout/success  /index.html  200
+/checkout/cancel  /index.html  200
+/pedido/*  /index.html  200

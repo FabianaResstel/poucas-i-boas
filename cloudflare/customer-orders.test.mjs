@@ -176,6 +176,46 @@ test('customer status is token protected, private, and returns the same 404 for 
   assert.deepEqual(await missing.json(), await wrong.json())
 })
 
+test('Pix status returns public Pix instructions for any device, without customer fields', async () => {
+  const db = new OrderD1()
+  const order = makeOrder({
+    customerAccessTokenHash: await hashCustomerAccessToken(token),
+    paymentMethod: 'pix',
+    paymentStatus: 'aguardando_pix',
+    stripeSessionId: null,
+    bagsSubtotalCents: 11000,
+    pixDiscountCents: 1100,
+    shippingAmountCents: 2345,
+    totalCents: 12245,
+  })
+  const state = { order, stripeSession: null, expireCalls: 0 }
+  const orderApi = internalOrderApi(state)
+  const fetchImpl = async (input, options = {}) => {
+    const url = new URL(String(input))
+    if (url.pathname === '/api/settings') {
+      return Response.json({ pixKey: 'pix@example.invalid', pixRecipient: 'Francita', pixCity: 'Vitória', sellerWhatsapp: '+55 (27) 90000-0000' })
+    }
+    return orderApi(input, options)
+  }
+  const pixEnv = { ...env(db), NETLIFY_BASE_URL: 'http://localhost:8888' }
+  const statusUrl = new URL(`https://worker.example/api/orders/${orderId}/status`)
+  const result = await (await handleCustomerOrderRequest(orderRequest('status'), pixEnv, 'http://localhost:5173', statusUrl, { fetchImpl })).json()
+
+  assert.equal(result.order.pix.amountCents, 12245)
+  assert.match(result.order.pix.brCode, /5406122\.45/)
+  assert.match(result.order.pix.brCode, /0506PB0001/)
+  assert.equal(result.order.pix.sellerWhatsapp, '5527900000000')
+  assert.match(decodeURIComponent(result.order.pix.whatsappUrl), /Pedido PB-0001\nBolsa\(s\): Bolsa teste\nTotal: R\$\s122,45\nSegue o comprovante\./)
+  const text = JSON.stringify(result)
+  for (const secretValue of ['private@example.invalid', '5527999999999', 'Private street', 'customerAccessTokenHash']) {
+    assert.equal(text.includes(secretValue), false)
+  }
+
+  state.order.paymentStatus = 'pago'
+  const paid = await (await handleCustomerOrderRequest(orderRequest('status'), pixEnv, 'http://localhost:5173', statusUrl, { fetchImpl })).json()
+  assert.equal('pix' in paid.order, false)
+})
+
 test('card cancel expires once, is idempotent, and restores the normal reservation window', async () => {
   const db = new OrderD1()
   const order = makeOrder({ customerAccessTokenHash: await hashCustomerAccessToken(token) })

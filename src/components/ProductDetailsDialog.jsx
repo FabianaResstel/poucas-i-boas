@@ -95,7 +95,7 @@ function ProductDetailsDialog({ product, settings, canAddToCart, isInCart, isRes
           </ul>
 
           <div className="purchase-info">
-            <p><strong>Formas de pagamento:</strong> Cartão de crédito, PayPal ou Pix.</p>
+            <p><strong>Formas de pagamento:</strong> Cartão ou Pix.</p>
             <p><strong>Prazo de entrega:</strong> {settings.deliveryMin} a {settings.deliveryMax} dias úteis.</p>
           </div>
 

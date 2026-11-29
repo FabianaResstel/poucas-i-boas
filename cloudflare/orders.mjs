@@ -14,6 +14,7 @@ import {
   expireStripeCheckoutSession,
 } from './stripe.mjs'
 import { createCustomerAccessToken, hashCustomerAccessToken } from './customer-access.mjs'
+import { buildPixInstructions } from '../src/data/pix.js'
 
 const LOCAL_DEV_ORIGIN = 'http://localhost:5173'
 const ORDER_PATH = '/api/orders'
@@ -276,7 +277,7 @@ function buildOrder({ body, products, items, shipping, paymentMethod, orderId, n
   }
 }
 
-async function getPixSettings(env, fetchImpl) {
+export async function getPixSettings(env, fetchImpl) {
   let baseUrl
   try {
     baseUrl = new URL(env.NETLIFY_BASE_URL)
@@ -454,7 +455,10 @@ export async function handleCreateOrder(request, env, origin, url, {
         orderNumber: stored.data.order.orderNumber,
         customerAccessToken,
         items: order.items.map(({ name, unitPriceCents }) => ({ name, unitPriceCents })),
-        pix: pixSettings,
+        pix: buildPixInstructions({
+          settings: pixSettings,
+          order: { orderNumber: stored.data.order.orderNumber, items: order.items, totalCents: order.totalCents },
+        }),
         paymentMethod: order.paymentMethod,
         paymentStatus: order.paymentStatus,
         bagsSubtotalCents: order.bagsSubtotalCents,

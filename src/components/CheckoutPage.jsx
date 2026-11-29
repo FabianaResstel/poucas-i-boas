@@ -14,6 +14,37 @@ const shippingApiUrl = import.meta.env.DEV
   ? 'http://localhost:8787'
   : 'https://poucas-i-boas-api.poucaseboaswebsite.workers.dev'
 
+export function PaymentsModeBanner({ mode }) {
+  return mode === 'test' ? <p className="payments-test-banner" role="status">MODO TESTE</p> : null
+}
+
+export function PaymentMethodChoice({ paymentsMode, paymentMethod, onSelect }) {
+  if (paymentsMode === 'off') return <p className="checkout-form-help" role="status">Pagamentos indisponíveis no momento.</p>
+  if (!paymentsMode) return <p className="checkout-form-help" role="status">Verificando formas de pagamento…</p>
+  return (
+    <div className="payment-method-list">
+      {paymentMethods.map((method) => (
+        <label
+          className={`payment-method${paymentMethod === method.id ? ' is-selected' : ''}`}
+          key={method.id}
+        >
+          <input
+            type="radio"
+            name="payment-method"
+            value={method.id}
+            checked={paymentMethod === method.id}
+            onChange={() => onSelect(method.id)}
+          />
+          <span>
+            <strong>{method.label}</strong>
+            <small>{method.description}</small>
+          </span>
+        </label>
+      ))}
+    </div>
+  )
+}
+
 function formatCep(value) {
   const digits = value.replace(/\D/g, '').slice(0, 8)
   return digits.length > 5 ? `${digits.slice(0, 5)}-${digits.slice(5)}` : digits
@@ -226,7 +257,7 @@ function CheckoutPage({ items, customerId, reservationCountdown, reservationExpi
         <h1 id="checkout-title">Finalizar pedido</h1>
         <p>Confira seus dados e escolha como deseja pagar.</p>
       </div>
-      {paymentsMode === 'test' && <p className="payments-test-banner" role="status">MODO TESTE</p>}
+      <PaymentsModeBanner mode={paymentsMode} />
       {reservationNotice && (
         <div className="cart-reservation-notice checkout-reservation-notice" role="status">
           <span>{reservationNotice}</span>
@@ -353,32 +384,7 @@ function CheckoutPage({ items, customerId, reservationCountdown, reservationExpi
 
           <section className="checkout-panel" aria-labelledby="payment-title">
             <h2 id="payment-title">Forma de pagamento</h2>
-            {paymentsMode === 'off' ? (
-              <p className="checkout-form-help" role="status">Pagamentos indisponíveis no momento.</p>
-            ) : paymentsMode ? (
-              <div className="payment-method-list">
-                {paymentMethods.map((method) => (
-                <label
-                  className={`payment-method${paymentMethod === method.id ? ' is-selected' : ''}`}
-                  key={method.id}
-                >
-                  <input
-                    type="radio"
-                    name="payment-method"
-                    value={method.id}
-                    checked={paymentMethod === method.id}
-                    onChange={() => setPaymentMethod(method.id)}
-                  />
-                  <span>
-                    <strong>{method.label}</strong>
-                    <small>{method.description}</small>
-                  </span>
-                </label>
-                ))}
-              </div>
-            ) : (
-              <p className="checkout-form-help" role="status">Verificando formas de pagamento…</p>
-            )}
+            <PaymentMethodChoice paymentsMode={paymentsMode} paymentMethod={paymentMethod} onSelect={setPaymentMethod} />
 
             {paymentMethod === 'pix' && (
               <div className="payment-preview pix-preview" role="status">

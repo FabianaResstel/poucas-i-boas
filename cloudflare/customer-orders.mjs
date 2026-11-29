@@ -1,5 +1,6 @@
 import { restoreOrderReservations, releaseOrderReservations } from './reservations.mjs'
-import { getInternalOrdersEndpoint, getPaymentsMode } from './orders.mjs'
+import { getInternalOrdersEndpoint, getPaymentsMode, getPixSettings } from './orders.mjs'
+import { buildPixInstructions } from '../src/data/pix.js'
 import { constantTimeHexEqual, hashCustomerAccessToken } from './customer-access.mjs'
 import { expireStripeCheckoutSession, retrieveStripeCheckoutSession } from './stripe.mjs'
 
@@ -118,7 +119,18 @@ export async function handleCustomerOrderRequest(request, env, origin, url, {
 
   const { order, error } = await authorizedOrder(request, env, route.orderId, fetchImpl)
   if (error) return response({ error: 'Pedido não encontrado.' }, 404, origin)
-  if (route.action === 'status') return response({ order: customerSafeOrder(order) }, 200, origin)
+  if (route.action === 'status') {
+    const safeOrder = customerSafeOrder(order)
+    // While a Pix order waits for payment, include its public Pix instructions so any device can pay.
+    if (order.paymentMethod === 'pix' && order.paymentStatus === 'aguardando_pix') {
+      try {
+        safeOrder.pix = buildPixInstructions({ settings: await getPixSettings(env, fetchImpl), order: safeOrder })
+      } catch {
+        safeOrder.pix = null
+      }
+    }
+    return response({ order: safeOrder }, 200, origin)
+  }
 
   if (order.paymentMethod !== 'card') return response({ error: 'Este pedido não permite cancelamento por cartão.' }, 409, origin)
   if (order.paymentStatus === 'pago') return response({ paymentStatus: 'pago', paid: true }, 200, origin)

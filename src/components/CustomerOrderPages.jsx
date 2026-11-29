@@ -1,7 +1,6 @@
 import { useEffect, useState } from 'react'
 import QRCode from 'qrcode'
-import { buildPixPayload } from '../data/pix.js'
-import { cancelCustomerCardOrder, fetchCustomerOrder, getCustomerOrder, readAccessTokenFromUrl, saveCustomerOrder } from '../data/customer-orders.js'
+import { cancelCustomerCardOrder, customerOrderUrl, fetchCustomerOrder, getCustomerOrder, readAccessTokenFromUrl, saveCustomerOrder } from '../data/customer-orders.js'
 
 const paymentApiUrl = import.meta.env.DEV
   ? 'http://localhost:8787'
@@ -43,52 +42,40 @@ function OrderStatus({ order }) {
   )
 }
 
-function PixInstructions({ details }) {
+function pixSource(order, details) {
+  // Prefer the Worker's latest instructions; fall back to the copy saved when the order was created.
+  if (order?.pix?.brCode) return order
+  if (details?.pix?.brCode) return details
+  return null
+}
+
+export function PixInstructions({ order }) {
   const [qrCode, setQrCode] = useState('')
   const [copied, setCopied] = useState(false)
   const [qrError, setQrError] = useState('')
-  const pix = details?.pix
-  const order = details
+  const pix = order?.pix
+  const payload = pix?.brCode ?? ''
 
   useEffect(() => {
+    if (!payload) return undefined
     let active = true
-    try {
-      const payload = buildPixPayload({
-        key: pix.key,
-        merchantName: pix.merchantName,
-        city: pix.city,
-        amountCents: order.totalCents,
-        orderNumber: order.orderNumber,
-      })
-      QRCode.toDataURL(payload, { errorCorrectionLevel: 'M', margin: 2, width: 256 })
-        .then((dataUrl) => { if (active) setQrCode(dataUrl) })
-        .catch(() => { if (active) setQrError('Não foi possível gerar o QR Code. Use o Pix copia e cola.') })
-    } catch {
-      setQrError('Não foi possível gerar o QR Code. Confira as instruções do Pix abaixo.')
-    }
+    QRCode.toDataURL(payload, { errorCorrectionLevel: 'M', margin: 2, width: 256 })
+      .then((dataUrl) => { if (active) setQrCode(dataUrl) })
+      .catch(() => { if (active) setQrError('Não foi possível gerar o QR Code. Use o Pix copia e cola.') })
     return () => { active = false }
-  }, [details, order, pix])
+  }, [payload])
 
   async function copyPixCode() {
     try {
-      await navigator.clipboard.writeText(buildPixPayload({
-        key: pix.key,
-        merchantName: pix.merchantName,
-        city: pix.city,
-        amountCents: order.totalCents,
-        orderNumber: order.orderNumber,
-      }))
+      await navigator.clipboard.writeText(payload)
       setCopied(true)
     } catch {
       setCopied(false)
     }
   }
 
-  if (!pix || !order) return <p className="checkout-form-error">As instruções do Pix não estão salvas neste navegador. Consulte o link completo do pedido.</p>
-  const payload = buildPixPayload({ key: pix.key, merchantName: pix.merchantName, city: pix.city, amountCents: order.totalCents, orderNumber: order.orderNumber })
-  const bagNames = (order.items ?? []).map((item) => item.name).join(', ')
-  const message = `Pedido ${order.orderNumber}\nBolsa(s): ${bagNames}\nTotal: ${money(order.totalCents)}\nSegue o comprovante.`
-  const whatsapp = `https://wa.me/${pix.sellerWhatsapp.replace(/\D/g, '')}?text=${encodeURIComponent(message)}`
+  if (!pix || !payload) return <p className="checkout-form-error">As instruções do Pix não estão disponíveis agora. Tente atualizar a página em instantes.</p>
+  const whatsapp = pix.whatsappUrl
 
   return (
     <div className="pix-instructions">
@@ -150,10 +137,17 @@ export function CustomerOrderPage({ orderId, onShop }) {
         <p>Frete <strong>{money(order.shippingAmountCents)}</strong></p>
         <p className="checkout-order-total">Total <strong>{money(order.totalCents)}</strong></p>
       </div>}
-      {order?.paymentMethod === 'pix' && order.paymentStatus === 'aguardando_pix' && <PixInstructions details={details} />}
+      {order?.paymentMethod === 'pix' && order.paymentStatus === 'aguardando_pix' && <PixInstructions order={pixSource(order, details)} />}
       <button className="checkout-continue-link" type="button" onClick={onShop}>Voltar para a loja</button>
     </CustomerPageShell>
   )
+}
+
+// Returning from Stripe proves nothing: only the webhook-confirmed status "pago" says paid.
+export function PaymentSuccessMessage({ order }) {
+  return order?.paymentStatus === 'pago'
+    ? <p role="status">Pagamento confirmado. Obrigada pela sua compra!</p>
+    : <p role="status">Estamos aguardando a confirmação segura do pagamento. Você pode voltar a esta página para acompanhar o pedido.</p>
 }
 
 export function PaymentSuccessPage({ orderId, onShop }) {
@@ -162,11 +156,9 @@ export function PaymentSuccessPage({ orderId, onShop }) {
   return (
     <CustomerPageShell title="Confirmando pagamento…" onShop={onShop}>
       {error && <p className="checkout-form-error" role="alert">{error}</p>}
-      {order?.paymentStatus === 'pago'
-        ? <p role="status">Pagamento confirmado. Obrigada pela sua compra!</p>
-        : <p role="status">Estamos aguardando a confirmação segura do pagamento. Você pode voltar a esta página para acompanhar o pedido.</p>}
+      <PaymentSuccessMessage order={order} />
       <OrderStatus order={order} />
-      {order && <a className="checkout-continue-link" href={`/pedido/${encodeURIComponent(order.orderId)}#access_token=${encodeURIComponent(credential.accessToken)}`}>Acompanhar pedido</a>}
+      {order && <a className="checkout-continue-link" href={customerOrderUrl(order.orderId, credential.accessToken)}>Acompanhar pedido</a>}
       <button className="checkout-continue-link" type="button" onClick={onShop}>Voltar para a loja</button>
     </CustomerPageShell>
   )

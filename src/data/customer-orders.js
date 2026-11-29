@@ -1,7 +1,9 @@
 export const CUSTOMER_ORDER_STORAGE_PREFIX = 'poucas-boas.customer-order.'
+// Not "access_token": that fragment name is reserved for Netlify Identity callbacks.
+export const CUSTOMER_ORDER_FRAGMENT_KEY = 'pedido'
 
 export function customerOrderUrl(orderId, accessToken) {
-  return `/pedido/${encodeURIComponent(orderId)}#access_token=${encodeURIComponent(accessToken)}`
+  return `/pedido/${encodeURIComponent(orderId)}#${CUSTOMER_ORDER_FRAGMENT_KEY}=${encodeURIComponent(accessToken)}`
 }
 
 export function saveCustomerOrder(orderId, accessToken, details = null, storage = window.localStorage) {
@@ -21,7 +23,7 @@ export function getCustomerOrder(orderId, storage = window.localStorage) {
 
 export function readAccessTokenFromUrl(hash = window.location.hash) {
   const params = new URLSearchParams(hash.replace(/^#/, ''))
-  const token = params.get('access_token')
+  const token = params.get(CUSTOMER_ORDER_FRAGMENT_KEY)
   return /^[A-Za-z0-9_-]{43}$/.test(token ?? '') ? token : ''
 }
 

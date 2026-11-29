@@ -29,7 +29,10 @@ test('customer access credential stays in browser storage and URL fragment', () 
   assert.equal(url.startsWith('/pedido/'), true)
   assert.equal(url.includes('?'), false)
   assert.equal(readAccessTokenFromUrl(url.split('#')[1]), token)
-  assert.equal(readAccessTokenFromUrl(`#access_token=${token}`), token)
+  assert.equal(readAccessTokenFromUrl(`#pedido=${token}`), token)
+  // The Netlify Identity callback name must never be used for customer order links.
+  assert.equal(url.includes('access_token='), false)
+  assert.equal(readAccessTokenFromUrl(`#access_token=${token}`), '')
   assert.equal(storage.getItem(`${CUSTOMER_ORDER_STORAGE_PREFIX}${orderId}`).includes(token), true)
 })
 

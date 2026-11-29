@@ -8,7 +8,8 @@
     "build": "vite build",
     "preview": "vite preview",
     "worker:dev": "wrangler dev --var LOCAL_DEV_ORIGIN:http://localhost:5173",
-    "worker:deploy": "wrangler deploy"
+    "worker:deploy": "wrangler deploy",
+    "test": "node --test --test-concurrency=1 src/data/*.test.js src/components/*.test.js cloudflare/*.test.mjs netlify/tests/*.test.mjs"
   },
   "dependencies": {
     "@netlify/blobs": "^11.1.9",
