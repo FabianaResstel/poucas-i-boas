@@ -54,7 +54,7 @@ test('Netlify orders migration allocates unique sequential identity numbers on l
     return
   }
 
-  const connectionString = state.dbConnectionString ?? process.env.NETLIFY_DB_URL
+  const connectionString = process.env.NETLIFY_DB_URL ?? state.dbConnectionString
   let databaseUrl
   try {
     databaseUrl = new URL(connectionString)

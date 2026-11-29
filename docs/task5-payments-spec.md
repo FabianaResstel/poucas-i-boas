@@ -1,6 +1,6 @@
 # Task 5 — Payments specification
 
-Status: specification only. No application behavior or deployment is changed by this document.
+Status: payments specification and sub-task implementation record. No deployment or production data changes are performed here.
 
 ## Decisions and inspected current behavior
 
@@ -40,6 +40,15 @@ For private order persistence, expose narrowly scoped Netlify internal functions
 - Worker `POST /api/stripe/webhook`: verify the signature against the raw body and `STRIPE_WEBHOOK_SECRET`. Handle `checkout.session.completed` and `checkout.session.expired`. On completion, confirm session/payment state, idempotently mark order paid, mark bags sold, and release reservations. On expiry, idempotently mark the order expired and release reservations. If an internal persistence step fails, return a retryable error and preserve enough state for Stripe's retry.
 - Owner endpoints: return order/customer data only after Netlify Identity admin check; persist fulfillment status; expose Pix confirm/cancel actions. Confirmation marks payment `pago`, fulfillment `Em preparação`, and releases reservations. Cancellation marks payment/order canceled and releases reservations. Ensure repeated actions are safe.
 - Status synchronization must avoid logging customer request bodies. Error logging may record route, opaque order ID and status/code only.
+
+### 5C API contract
+
+- `POST /api/internal/orders` accepts `X-Worker-Secret` and `{ action: 'create', order }`. `PATCH` at the same path accepts `{ action: 'mark_paid' | 'cancel' | 'expire' | 'payment_status', orderId, paymentStatus? }`. Missing/incorrect shared secrets are rejected using a constant-time comparison. Internal responses contain only opaque order/product IDs, PB number, cents, and statuses; never customer fields.
+- `GET /api/admin/orders` requires Netlify Identity role `admin` and is the only order-list response allowed to include customer data. `POST`/`PATCH` supports `{ action: 'fulfillment' | 'confirm_pix' | 'cancel', orderId, orderStatus? }`.
+- `POST /api/admin/products/mark-sold` requires admin and `{ productId }`. Generic `/api/products` POST/PUT cannot set a product to `sold`; use this guarded operation.
+- State changes return an idempotency indicator and `reservationAction`. `release` returns product IDs for the dashboard/Worker integration to forward to the Worker; a Stripe return cancellation returns `keep`, preserving the normal reservation window. Netlify does not bind to D1 directly.
+- Late Pix confirmation checks current Netlify product status and calls the Worker-only reservation availability hook at `POST ${RESERVATION_WORKER_URL}/api/internal/reservations/late-pix-check`, authenticated with `X-Worker-Secret`, sending only order ID and product IDs. The future Worker implementation must atomically establish that the product remains available and no other customer holds its reservation; missing service configuration or service errors fail closed. A false availability result returns exactly **“Bolsa não está mais disponível – devolva o Pix ao cliente”**. Confirmation sets payment to `pago`, fulfillment to `Em preparação`, marks bags sold and returns the release action.
+- Internal and dashboard handlers catch unexpected failures and return fixed generic errors. Logs contain only fixed operation labels, never request bodies, SQL error details, or customer data.
 
 ## Checkout and customer pages
 
@@ -82,6 +91,7 @@ Pix customer instructions say pay within 2 hours, while the bag is held for no m
 
 - `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET` — Cloudflare Worker secrets; test-mode values first. `PAYMENTS_MODE` is a Worker config value: `off`, `test` or `live`.
 - `WORKER_SHARED_SECRET` — matching Worker and Netlify function secret.
+- `RESERVATION_WORKER_URL` — Worker base URL used by the Netlify late-Pix availability hook.
 - `CHECKOUT_SESSION_TTL_MINUTES` (`120`), `CHECKOUT_RESERVATION_GRACE_MINUTES` (`5`), Pix max-hold policy (`24h`) — Worker configuration.
 - `MARK_SOLD_MODE` — local `dry-run`; production mode explicitly set for the deployed Worker.
 - `NETLIFY_BASE_URL` — existing Worker setting, used for products/settings and internal functions.

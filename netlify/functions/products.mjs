@@ -1,5 +1,6 @@
 import { getDatabase } from '@netlify/database'
 import { getUser } from '@netlify/identity'
+import { canSetSoldWithGenericWrite } from '../lib/product-status.mjs'
 
 const db = getDatabase()
 
@@ -77,6 +78,13 @@ export default async function productsHandler(request) {
 
     const validationError = validateProduct(product, { requiresId: request.method === 'PUT' })
     if (validationError) return json({ error: validationError }, 400)
+
+    const [currentProduct] = request.method === 'PUT' && product.status === 'sold'
+      ? await db.sql`SELECT status FROM products WHERE id = ${product.id.trim()}`
+      : [null]
+    if (!canSetSoldWithGenericWrite(request.method, product.status, currentProduct?.status)) {
+      return json({ error: 'Use a ação protegida para marcar a bolsa como vendida.' }, 409)
+    }
 
     const id = typeof product.id === 'string' && product.id.trim()
       ? product.id.trim()
