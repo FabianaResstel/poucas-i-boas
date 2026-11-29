@@ -1,4 +1,5 @@
 import { handleShippingQuote } from './shipping-quote.mjs'
+import { getPaymentsMode, handleCreateOrder, handlePaymentsMode, ORDER_PATH, PAYMENTS_MODE_PATH } from './orders.mjs'
 import {
   MAX_RESERVATION_PRODUCT_IDS,
   NOT_AVAILABLE_MESSAGE,
@@ -14,6 +15,8 @@ import {
   reserveBag,
   extendCheckoutReservations,
   validateCustomerReservations,
+  validateReservationItems,
+  validateReservationsForCustomer,
 } from './reservations.mjs'
 
 const STORE_ORIGIN = 'https://poucas-i-boas.netlify.app'
@@ -65,20 +68,7 @@ async function readJson(request) {
 }
 
 function validateItems(items) {
-  if (!Array.isArray(items) || items.length < 1 || items.length > MAX_RESERVATION_PRODUCT_IDS) {
-    throw new ReservationError(400, 'Lista de bolsas inválida.')
-  }
-  const seen = new Set()
-  for (const item of items) {
-    if (!item || typeof item.productId !== 'string' || !item.productId.trim() || seen.has(item.productId)) {
-      throw new ReservationError(400, 'Lista de bolsas inválida.')
-    }
-    if (item.quantity !== 1) {
-      throw new ReservationError(400, 'Cada bolsa é peça única e aceita apenas 1 unidade.')
-    }
-    seen.add(item.productId)
-  }
-  return items
+  return validateReservationItems(items)
 }
 
 async function getAvailableProducts(env, fetchImpl = fetch) {
@@ -138,14 +128,7 @@ export async function handleReservationRequest(request, env, origin, url, fetchI
       const body = await readJson(request)
       const items = validateItems(body?.items)
       const products = await getAvailableProducts(env, fetchImpl)
-      const productsById = new Map(products.map((product) => [String(product.id), product]))
-      await releaseUnavailableReservations(env.DB, items
-        .filter(({ productId }) => productsById.get(productId)?.status !== 'available')
-        .map(({ productId }) => productId))
-      assertProductsAvailable(items, products)
-      if (!await validateCustomerReservations(env.DB, items, customerId, now)) {
-        throw new ReservationError(409, NOT_RESERVED_MESSAGE)
-      }
+      await validateReservationsForCustomer(env.DB, items, customerId, products, now)
       return json({ valid: true, serverNow: now }, 200, origin)
     }
 
@@ -222,18 +205,21 @@ export default {
     const url = new URL(request.url)
     const origin = request.headers.get('Origin')
     const isReservationPath = url.pathname === RESERVATIONS_PATH || url.pathname.startsWith(`${RESERVATIONS_PATH}/`)
+    const isPaymentPath = url.pathname === ORDER_PATH || url.pathname === PAYMENTS_MODE_PATH
 
-    if ((url.pathname === QUOTE_PATH || isReservationPath) && request.method === 'OPTIONS') {
+    if ((url.pathname === QUOTE_PATH || isReservationPath || isPaymentPath) && request.method === 'OPTIONS') {
       if (!isAllowedOrigin(origin, env)) return new Response(null, { status: 403 })
       return new Response(null, { status: 204, headers: corsHeaders(origin) })
     }
 
-    if (origin && !isAllowedOrigin(origin, env) && (url.pathname === QUOTE_PATH || isReservationPath)) {
+    if (origin && !isAllowedOrigin(origin, env) && (url.pathname === QUOTE_PATH || isReservationPath || isPaymentPath)) {
       return new Response(null, { status: 403 })
     }
 
     if (url.pathname === QUOTE_PATH) return handleShippingQuote(request, env)
     if (isReservationPath) return handleReservationRequest(request, env, origin, url)
+    if (url.pathname === PAYMENTS_MODE_PATH) return handlePaymentsMode(request, origin, getPaymentsMode(env))
+    if (url.pathname === ORDER_PATH) return handleCreateOrder(request, env, origin, url)
     return new Response('Não encontrado.', { status: 404 })
   },
 }

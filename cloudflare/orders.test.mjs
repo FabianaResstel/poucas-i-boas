@@ -1,0 +1,319 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import worker from './worker.mjs'
+import { getPaymentsMode, handleCreateOrder, sendInternalWrite } from './orders.mjs'
+
+const customerId = '11111111-1111-4111-8111-111111111111'
+const customerInfo = {
+  customerName: 'Local Buyer',
+  customerEmail: 'buyer@example.invalid',
+  customerPhone: '5527999999999',
+  shippingAddress: {
+    street: 'Rua Local',
+    number: '20',
+    neighborhood: 'Centro',
+    city: 'Vitoria',
+    state: 'ES',
+    postalCode: '29090-030',
+  },
+}
+const products = [
+  { id: 'bag-a', name: 'Bolsa A', price: '100.05', weightGrams: 500, image: '/bag-a.jpg', status: 'available' },
+  { id: 'bag-b', name: 'Bolsa B', price: '200.10', weightGrams: 700, image: '/bag-b.jpg', status: 'available' },
+]
+const settings = {
+  originCep: '29090-030',
+  boxLength: '30',
+  boxWidth: '28',
+  boxHeight: '5',
+  boxWeight: '35',
+  bagsPerBox: '2',
+  freePacItems: '3',
+}
+const now = 1_800_000_000_000
+
+class MemoryOrderD1 {
+  rows = []
+
+  prepare(sql) {
+    const db = this
+    let values = []
+    return {
+      bind(...bound) { values = bound; return this },
+      async first() {
+        if (sql.includes('SELECT product_id, customer_id, ip_hash, reserved_at_ms')) {
+          const row = db.rows.find((item) => item.product_id === values[0])
+          return row ? { ...row } : null
+        }
+        return null
+      },
+      async all() {
+        if (sql.trimStart().startsWith('SELECT product_id, order_id')) {
+          const ids = values
+          return { results: db.rows.filter((row) => ids.includes(row.product_id)).map(({ product_id, order_id }) => ({ product_id, order_id: order_id ?? null })) }
+        }
+        if (sql.trimStart().startsWith('UPDATE bag_reservations') && sql.includes('order_previous_expires_at_ms')) {
+          const itemCount = (values.length - 10) / 2
+          const ids = values.slice(3, 3 + itemCount)
+          const customer = values[3 + itemCount]
+          const currentTime = values[4 + itemCount]
+          const eligible = db.rows.filter((row) => ids.includes(row.product_id)
+            && row.customer_id === customer && row.expires_at_ms > currentTime
+            && (!row.order_id || row.order_id === values[0]))
+          if (eligible.length !== itemCount || values.at(-1) !== itemCount) return { results: [] }
+          for (const row of eligible) {
+            if (!row.order_id) {
+              row.order_previous_expires_at_ms = row.expires_at_ms
+              row.expires_at_ms = values[2]
+            }
+            row.order_id = values[0]
+            row.order_payment_method = values[1]
+          }
+          return { results: eligible.map(({ product_id }) => ({ product_id })) }
+        }
+        return { results: [] }
+      },
+      async run() {
+        if (sql.trimStart().startsWith('DELETE FROM bag_reservations WHERE expires_at_ms')) {
+          const before = db.rows.length
+          db.rows = db.rows.filter((row) => row.expires_at_ms > values[0])
+          return { meta: { changes: before - db.rows.length } }
+        }
+        if (sql.trimStart().startsWith('DELETE FROM bag_reservations WHERE product_id = ?')) {
+          const before = db.rows.length
+          db.rows = db.rows.filter((row) => row.product_id !== values[0])
+          return { meta: { changes: before - db.rows.length } }
+        }
+        if (sql.includes('SET expires_at_ms = order_previous_expires_at_ms')) {
+          let changes = 0
+          for (const row of db.rows) {
+            if (row.order_id === values[0] && row.customer_id === values[1] && row.order_previous_expires_at_ms != null) {
+              row.expires_at_ms = row.order_previous_expires_at_ms
+              row.order_id = null
+              row.order_payment_method = null
+              row.order_previous_expires_at_ms = null
+              changes += 1
+            }
+          }
+          return { meta: { changes } }
+        }
+        return { meta: { changes: 0 } }
+      },
+    }
+  }
+}
+
+function reservation(productId, owner = customerId, expiry = now + 60_000) {
+  return {
+    product_id: productId,
+    customer_id: owner,
+    ip_hash: 'hashed-local-ip',
+    reserved_at_ms: now - 1000,
+    expires_at_ms: expiry,
+    checkout_grace_extended: 0,
+    order_id: null,
+    order_payment_method: null,
+    order_previous_expires_at_ms: null,
+  }
+}
+
+function makeEnv({ mode = 'test', db = new MemoryOrderD1(), orderUrl = 'http://localhost:8888' } = {}) {
+  return {
+    DB: db,
+    PAYMENTS_MODE: mode,
+    NETLIFY_BASE_URL: 'https://poucas-i-boas.netlify.app',
+    NETLIFY_ORDERS_BASE_URL: orderUrl,
+    WORKER_SHARED_SECRET: 'local-test-only-secret',
+    FRENET_TOKEN: 'frenet-local-token',
+    LOCAL_DEV_ORIGIN: 'http://localhost:5173',
+    MARK_SOLD_MODE: 'dry-run',
+  }
+}
+
+function orderRequest({
+  method = 'pix',
+  items = [{ productId: 'bag-a', quantity: 1 }, { productId: 'bag-b', quantity: 1 }],
+  bodyOverrides = {},
+} = {}) {
+  return new Request('https://worker.example/api/orders', {
+    method: 'POST',
+    headers: {
+      Origin: 'http://localhost:5173',
+      'Content-Type': 'application/json',
+      'X-Customer-ID': customerId,
+    },
+    body: JSON.stringify({
+      ...customerInfo,
+      cep: '29090030',
+      items,
+      paymentMethod: method,
+      shippingOption: 'PAC',
+      ...bodyOverrides,
+    }),
+  })
+}
+
+function makeFetch({ catalog = products, onInternalWrite, onFrenetRequest, shippingPrice = '23.40' } = {}) {
+  return async (input, options = {}) => {
+    const url = new URL(String(input))
+    if (url.pathname === '/api/products') return Response.json(catalog)
+    if (url.pathname === '/api/settings') return Response.json(settings)
+    if (url.hostname === 'api.frenet.com.br') {
+      const quoteRequest = JSON.parse(options.body)
+      onFrenetRequest?.(quoteRequest)
+      return Response.json({ ShippingSevicesArray: [
+        { Carrier: 'Correios', ServiceDescription: 'PAC', ShippingPrice: shippingPrice, DeliveryTime: '5', Error: false },
+        { Carrier: 'Correios', ServiceDescription: 'Sedex', ShippingPrice: '31.25', DeliveryTime: '3', Error: false },
+      ] })
+    }
+    if (url.hostname === 'localhost' && url.port === '8888' && url.pathname === '/api/internal/orders') {
+      onInternalWrite?.(JSON.parse(options.body), options)
+      return Response.json({ order: { id: JSON.parse(options.body).order.id, orderNumber: 'PB-0001' } }, { status: 201 })
+    }
+    throw new Error('Unexpected upstream request')
+  }
+}
+
+test('PAYMENTS_MODE defaults closed and the public mode endpoint reports it', async () => {
+  assert.equal(getPaymentsMode({}), 'off')
+  assert.equal(getPaymentsMode({ PAYMENTS_MODE: 'invalid' }), 'off')
+  const response = await worker.fetch(new Request('https://worker.example/api/payments/mode', {
+    headers: { Origin: 'http://localhost:5173' },
+  }), { LOCAL_DEV_ORIGIN: 'http://localhost:5173' })
+  assert.equal(response.status, 200)
+  assert.deepEqual(await response.json(), { mode: 'off' })
+})
+
+test('Pix order prices trusted bags in centavos, recomputes Frenet shipping and discounts bags only', async () => {
+  const db = new MemoryOrderD1()
+  db.rows = [reservation('bag-a'), reservation('bag-b')]
+  let sentOrder
+  let frenetInvoice
+  const response = await handleCreateOrder(orderRequest({
+    bodyOverrides: {
+      orderId: '33333333-3333-4333-8333-333333333333',
+      shippingAmountCents: 1,
+      bagsSubtotalCents: 1,
+      totalCents: 1,
+      items: [
+        { productId: 'bag-a', quantity: 1, price: '0.01' },
+        { productId: 'bag-b', quantity: 1, price: '0.01' },
+      ],
+    },
+  }), makeEnv({ db }), undefined, new URL('https://worker.example/api/orders'), {
+    now,
+    fetchImpl: makeFetch({
+      onFrenetRequest: (request) => { frenetInvoice = request.ShipmentInvoiceValue },
+      onInternalWrite: (request, options) => {
+        sentOrder = request.order
+        assert.equal(options.headers['X-Worker-Secret'], 'local-test-only-secret')
+      },
+    }),
+  })
+  const result = await response.json()
+  assert.equal(response.status, 201)
+  assert.equal(frenetInvoice, 300.15)
+  assert.equal(sentOrder.bagsSubtotalCents, 30015)
+  assert.equal(sentOrder.pixDiscountCents, 3002)
+  assert.equal(sentOrder.shippingAmountCents, 2340)
+  assert.equal(sentOrder.totalCents, 29353)
+  assert.deepEqual(sentOrder.items.map((item) => item.unitPriceCents), [10005, 20010])
+  assert.equal(result.totalCents, 29353)
+  assert.equal(result.paymentStatus, 'aguardando_pix')
+  assert.equal(new Date(result.paymentExpiresAt).getTime(), now + 2 * 60 * 60 * 1000)
+  assert.equal(new Date(result.reservationExpiresAt).getTime(), now + 24 * 60 * 60 * 1000)
+  assert.equal(db.rows.every((row) => row.order_id === sentOrder.id), true)
+  assert.equal(db.rows.every((row) => row.expires_at_ms === now + 24 * 60 * 60 * 1000), true)
+})
+
+test('order creation is rejected if the customer does not own every reservation', async () => {
+  let writeCount = 0
+  const response = await handleCreateOrder(orderRequest(), makeEnv(), undefined,
+    new URL('https://worker.example/api/orders'), {
+      now,
+      fetchImpl: makeFetch({ onInternalWrite: () => { writeCount += 1 } }),
+    })
+  assert.equal(response.status, 409)
+  assert.match((await response.json()).error, /reservadas/)
+  assert.equal(writeCount, 0)
+})
+
+test('order creation rejects sold bags before writing an order', async () => {
+  const db = new MemoryOrderD1()
+  db.rows = [reservation('bag-a'), reservation('bag-b')]
+  let writeCount = 0
+  const catalog = products.map((product) => product.id === 'bag-b' ? { ...product, status: 'sold' } : product)
+  const response = await handleCreateOrder(orderRequest(), makeEnv({ db }), undefined,
+    new URL('https://worker.example/api/orders'), {
+      now,
+      fetchImpl: makeFetch({ catalog, onInternalWrite: () => { writeCount += 1 } }),
+    })
+  assert.equal(response.status, 409)
+  assert.match((await response.json()).error, /disponíveis/)
+  assert.equal(writeCount, 0)
+  assert.equal(db.rows.some((row) => row.product_id === 'bag-b'), false)
+})
+
+test('PAYMENTS_MODE off fails closed before validation, claim or write', async () => {
+  let fetchCount = 0
+  const db = new MemoryOrderD1()
+  db.rows = [reservation('bag-a'), reservation('bag-b')]
+  const response = await handleCreateOrder(orderRequest(), makeEnv({ mode: 'off', db }), undefined,
+    new URL('https://worker.example/api/orders'), {
+      fetchImpl: async () => { fetchCount += 1; throw new Error('network should not be called') },
+    })
+  assert.equal(response.status, 503)
+  assert.equal(fetchCount, 0)
+  assert.equal(db.rows.every((row) => row.order_id === null), true)
+})
+
+test('D1 claims roll back to the original expiry if the internal order API fails', async () => {
+  const db = new MemoryOrderD1()
+  db.rows = [reservation('bag-a'), reservation('bag-b')]
+  const originalExpiries = db.rows.map((row) => row.expires_at_ms)
+  const fetchImpl = makeFetch()
+  const failingFetch = async (input, options = {}) => {
+    if (new URL(String(input)).pathname === '/api/internal/orders') return Response.json({ error: 'private internal failure' }, { status: 500 })
+    return fetchImpl(input, options)
+  }
+  const response = await handleCreateOrder(orderRequest(), makeEnv({ db }), undefined,
+    new URL('https://worker.example/api/orders'), { now, fetchImpl: failingFetch })
+  assert.equal(response.status, 503)
+  assert.deepEqual(db.rows.map((row) => row.expires_at_ms), originalExpiries)
+  assert.equal(db.rows.every((row) => row.order_id === null && row.order_previous_expires_at_ms === null), true)
+})
+
+test('local Worker write guard rejects live Netlify URLs before sending any write', async () => {
+  let fetchCount = 0
+  const env = makeEnv({ orderUrl: 'https://poucas-i-boas.netlify.app' })
+  await assert.rejects(sendInternalWrite(env, { action: 'create', order: {} }, {
+    fetchImpl: async () => { fetchCount += 1; return Response.json({}) },
+  }), /Destino de gravação/)
+  assert.equal(fetchCount, 0)
+})
+
+test('MARK_SOLD_MODE dry-run never sends a write to a live endpoint', async () => {
+  let fetchCount = 0
+  const response = await sendInternalWrite(makeEnv({ orderUrl: 'https://poucas-i-boas.netlify.app' }), {
+    action: 'mark_sold',
+    productId: 'bag-a',
+  }, {
+    writeType: 'mark-sold',
+    fetchImpl: async () => { fetchCount += 1; return Response.json({}) },
+  })
+  assert.equal(response.dryRun, true)
+  assert.equal(fetchCount, 0)
+})
+
+test('card session creation remains an explicit 5F hook and creates no reservation claim', async () => {
+  const db = new MemoryOrderD1()
+  db.rows = [reservation('bag-a'), reservation('bag-b')]
+  const response = await handleCreateOrder(orderRequest({ method: 'card' }), makeEnv({ db }), undefined,
+    new URL('https://worker.example/api/orders'), {
+      now,
+      fetchImpl: makeFetch(),
+    })
+  assert.equal(response.status, 501)
+  assert.equal(db.rows.every((row) => row.order_id === null), true)
+  assert.match((await response.json()).error, /5F/)
+})

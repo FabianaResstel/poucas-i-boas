@@ -19,6 +19,21 @@ export function parsePositiveInteger(value) {
   return Number.isSafeInteger(number) && number > 0 ? number : null
 }
 
+export function validateReservationItems(items) {
+  if (!Array.isArray(items) || items.length < 1 || items.length > MAX_RESERVATION_PRODUCT_IDS) {
+    throw new ReservationError(400, 'Lista de bolsas inválida.')
+  }
+  const seen = new Set()
+  for (const item of items) {
+    if (!item || typeof item.productId !== 'string' || !item.productId.trim() || seen.has(item.productId)) {
+      throw new ReservationError(400, 'Lista de bolsas inválida.')
+    }
+    if (item.quantity !== 1) throw new ReservationError(400, 'Cada bolsa é peça única e aceita apenas 1 unidade.')
+    seen.add(item.productId)
+  }
+  return items
+}
+
 export async function hashClientIp(ipAddress) {
   const bytes = new TextEncoder().encode(String(ipAddress || 'unknown'))
   const digest = await crypto.subtle.digest('SHA-256', bytes)
@@ -136,7 +151,7 @@ export async function releaseBag(db, productId, customerId, now = Date.now()) {
   await cleanupExpiredReservations(db, now)
   const result = await db.prepare(`
     DELETE FROM bag_reservations
-    WHERE product_id = ? AND customer_id = ?
+    WHERE product_id = ? AND customer_id = ? AND order_id IS NULL
   `).bind(productId, customerId).run()
   return Number(result.meta?.changes ?? 0) > 0
 }
@@ -157,6 +172,19 @@ export async function validateCustomerReservations(db, items, customerId, now = 
   return true
 }
 
+export async function validateReservationsForCustomer(db, items, customerId, products, now = Date.now()) {
+  const productsById = new Map(products.map((product) => [String(product.id), product]))
+  const unavailableIds = items
+    .filter(({ productId }) => productsById.get(productId)?.status !== 'available')
+    .map(({ productId }) => productId)
+  if (unavailableIds.length) await releaseUnavailableReservations(db, unavailableIds)
+  if (unavailableIds.length) throw new ReservationError(409, NOT_AVAILABLE_MESSAGE)
+  if (!await validateCustomerReservations(db, items, customerId, now)) {
+    throw new ReservationError(409, NOT_RESERVED_MESSAGE)
+  }
+  return true
+}
+
 export async function extendCheckoutReservations(db, items, customerId, now, graceMinutes) {
   await cleanupExpiredReservations(db, now)
   if (!await validateCustomerReservations(db, items, customerId, now)) {
@@ -169,10 +197,84 @@ export async function extendCheckoutReservations(db, items, customerId, now, gra
     const extended = reservationFromRow(await db.prepare(`
       UPDATE bag_reservations
       SET expires_at_ms = MAX(expires_at_ms, ?), checkout_grace_extended = 1
-      WHERE product_id = ? AND customer_id = ? AND expires_at_ms > ? AND checkout_grace_extended = 0
+      WHERE product_id = ? AND customer_id = ? AND expires_at_ms > ?
+        AND checkout_grace_extended = 0 AND order_id IS NULL
       RETURNING product_id, customer_id, ip_hash, reserved_at_ms, expires_at_ms
     `).bind(minimumExpiry, productId, customerId, now).first())
     reservations.push(extended ?? await readReservation(db, productId))
   }
   return reservations.map(({ productId, expiresAt }) => ({ productId, expiresAt }))
+}
+
+export async function claimReservationsForOrder(db, {
+  productIds,
+  customerId,
+  orderId,
+  paymentMethod,
+  now,
+  expiresAt,
+}) {
+  const ids = [...new Set(productIds)]
+  if (!ids.length || ids.length !== productIds.length) return { claimed: false, alreadyClaimed: false }
+  const placeholders = ids.map(() => '?').join(', ')
+  const existing = await db.prepare(`
+    SELECT product_id, order_id
+    FROM bag_reservations
+    WHERE product_id IN (${placeholders})
+  `).bind(...ids).all()
+  const rows = existing.results ?? []
+  const alreadyClaimed = rows.length === ids.length && rows.every((row) => row.order_id === orderId)
+  const otherClaim = rows.some((row) => row.order_id && row.order_id !== orderId)
+  if (otherClaim) return { claimed: false, alreadyClaimed: false }
+
+  const changed = await db.prepare(`
+    UPDATE bag_reservations
+    SET order_previous_expires_at_ms = CASE
+          WHEN order_id IS NULL THEN expires_at_ms ELSE order_previous_expires_at_ms END,
+        order_id = ?,
+        order_payment_method = ?,
+        expires_at_ms = CASE WHEN order_id IS NULL THEN ? ELSE expires_at_ms END
+    WHERE product_id IN (${placeholders})
+      AND customer_id = ?
+      AND expires_at_ms > ?
+      AND (order_id IS NULL OR order_id = ?)
+      AND (
+        SELECT COUNT(*) FROM bag_reservations
+        WHERE product_id IN (${placeholders})
+          AND customer_id = ?
+          AND expires_at_ms > ?
+          AND (order_id IS NULL OR order_id = ?)
+      ) = ?
+    RETURNING product_id
+  `).bind(
+    orderId,
+    paymentMethod,
+    expiresAt,
+    ...ids,
+    customerId,
+    now,
+    orderId,
+    ...ids,
+    customerId,
+    now,
+    orderId,
+    ids.length,
+  ).all()
+  const claimedRows = changed.results ?? []
+  return {
+    claimed: claimedRows.length === ids.length,
+    alreadyClaimed,
+  }
+}
+
+export async function rollbackOrderReservationClaim(db, orderId, customerId) {
+  const result = await db.prepare(`
+    UPDATE bag_reservations
+    SET expires_at_ms = order_previous_expires_at_ms,
+        order_id = NULL,
+        order_payment_method = NULL,
+        order_previous_expires_at_ms = NULL
+    WHERE order_id = ? AND customer_id = ? AND order_previous_expires_at_ms IS NOT NULL
+  `).bind(orderId, customerId).run()
+  return Number(result.meta?.changes ?? 0)
 }

@@ -1,0 +1,339 @@
+import {
+  claimReservationsForOrder,
+  rollbackOrderReservationClaim,
+  validateReservationItems,
+  validateReservationsForCustomer,
+  ReservationError,
+} from './reservations.mjs'
+import { handleShippingQuote } from './shipping-quote.mjs'
+
+const LOCAL_DEV_ORIGIN = 'http://localhost:5173'
+const ORDER_PATH = '/api/orders'
+const PAYMENTS_MODE_PATH = '/api/payments/mode'
+const CUSTOMER_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
+const MAX_ORDER_BODY_BYTES = 32 * 1024
+const PIX_PAYMENT_WINDOW_MS = 2 * 60 * 60 * 1000
+const PIX_RESERVATION_HOLD_MS = 24 * 60 * 60 * 1000
+
+export class OrderError extends Error {
+  constructor(status, message) {
+    super(message)
+    this.status = status
+  }
+}
+
+function responseHeaders(origin) {
+  return {
+    ...(origin ? {
+      'Access-Control-Allow-Origin': origin,
+      'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+      'Access-Control-Allow-Headers': 'Content-Type, X-Customer-ID',
+      'Access-Control-Max-Age': '86400',
+      'Vary': 'Origin',
+    } : {}),
+    'Cache-Control': 'no-store',
+  }
+}
+
+function json(data, status = 200, origin) {
+  return Response.json(data, { status, headers: responseHeaders(origin) })
+}
+
+export function getPaymentsMode(env) {
+  return ['test', 'live'].includes(env.PAYMENTS_MODE) ? env.PAYMENTS_MODE : 'off'
+}
+
+export function isLocalWorkerRuntime(env) {
+  return env.LOCAL_DEV_ORIGIN === LOCAL_DEV_ORIGIN || env.MARK_SOLD_MODE === 'dry-run'
+}
+
+export function getInternalOrdersEndpoint(env) {
+  const base = env.NETLIFY_ORDERS_BASE_URL ?? env.NETLIFY_BASE_URL
+  let baseUrl
+  try {
+    baseUrl = new URL(base)
+  } catch {
+    throw new OrderError(503, 'A API local de pedidos não está configurada.')
+  }
+
+  const localRuntime = isLocalWorkerRuntime(env)
+  const isLocalHost = ['localhost', '127.0.0.1', '::1'].includes(baseUrl.hostname)
+  if ((localRuntime && !isLocalHost) || (!localRuntime && baseUrl.protocol !== 'https:')) {
+    throw new OrderError(503, 'Destino de gravação de pedidos não permitido.')
+  }
+  if (localRuntime && !['http:', 'https:'].includes(baseUrl.protocol)) {
+    throw new OrderError(503, 'Destino de gravação de pedidos não permitido.')
+  }
+  return new URL('/api/internal/orders', baseUrl)
+}
+
+export async function sendInternalWrite(env, payload, {
+  fetchImpl = fetch,
+  writeType = 'order',
+} = {}) {
+  if (writeType === 'mark-sold' && env.MARK_SOLD_MODE === 'dry-run') {
+    return { dryRun: true, status: 200, data: { dryRun: true } }
+  }
+  if (!env.WORKER_SHARED_SECRET) throw new OrderError(503, 'A autenticação interna não está configurada.')
+  const endpoint = getInternalOrdersEndpoint(env)
+  let response
+  try {
+    response = await fetchImpl(endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Worker-Secret': env.WORKER_SHARED_SECRET,
+      },
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(8000),
+    })
+  } catch {
+    throw new OrderError(503, 'Não foi possível salvar o pedido agora.')
+  }
+  if (!response.ok) throw new OrderError(503, 'Não foi possível salvar o pedido agora.')
+  let data
+  try {
+    data = await response.json()
+  } catch {
+    throw new OrderError(503, 'Não foi possível salvar o pedido agora.')
+  }
+  return { status: response.status, data }
+}
+
+function validAddress(address) {
+  if (!address || typeof address !== 'object' || Array.isArray(address)) return false
+  return ['street', 'number', 'neighborhood', 'city', 'state', 'postalCode'].every((field) => (
+    typeof address[field] === 'string' && address[field].trim().length > 0
+  ))
+}
+
+function validateCustomer(body) {
+  if (typeof body.customerName !== 'string' || !body.customerName.trim() || body.customerName.length > 200) {
+    throw new OrderError(400, 'Informe o nome para o pedido.')
+  }
+  if (typeof body.customerEmail !== 'string'
+    || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(body.customerEmail)
+    || body.customerEmail.length > 320) {
+    throw new OrderError(400, 'Informe um e-mail válido.')
+  }
+  if (typeof body.customerPhone !== 'string' || !body.customerPhone.trim() || body.customerPhone.length > 40) {
+    throw new OrderError(400, 'Informe um telefone válido.')
+  }
+  if (!validAddress(body.shippingAddress)) throw new OrderError(400, 'Confira o endereço de entrega.')
+}
+
+function validateOrderId(orderId) {
+  if (orderId == null) return crypto.randomUUID()
+  if (typeof orderId !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(orderId)) {
+    throw new OrderError(400, 'Identificador do pedido inválido.')
+  }
+  return orderId
+}
+
+function reaisToCents(value) {
+  const input = typeof value === 'number' && Number.isFinite(value) ? String(value) : value
+  if (typeof input !== 'string' || !/^\d+(?:\.\d{1,2})?$/.test(input)) {
+    throw new OrderError(422, 'Não foi possível calcular o valor do pedido.')
+  }
+  const [reais, centavos = ''] = input.split('.')
+  const result = Number(reais) * 100 + Number(centavos.padEnd(2, '0'))
+  if (!Number.isSafeInteger(result)) throw new OrderError(422, 'Não foi possível calcular o valor do pedido.')
+  return result
+}
+
+async function getProducts(env, fetchImpl) {
+  let baseUrl
+  try {
+    baseUrl = new URL(env.NETLIFY_BASE_URL)
+  } catch {
+    throw new OrderError(503, 'Não foi possível verificar a disponibilidade agora.')
+  }
+  if (baseUrl.protocol !== 'https:') throw new OrderError(503, 'Não foi possível verificar a disponibilidade agora.')
+  let response
+  try {
+    response = await fetchImpl(new URL('/api/products', baseUrl), { signal: AbortSignal.timeout(8000) })
+  } catch {
+    throw new OrderError(503, 'Não foi possível verificar a disponibilidade agora.')
+  }
+  if (!response.ok) throw new OrderError(503, 'Não foi possível verificar a disponibilidade agora.')
+  const products = await response.json().catch(() => null)
+  if (!Array.isArray(products)) throw new OrderError(503, 'Não foi possível verificar a disponibilidade agora.')
+  return products
+}
+
+async function validateReservations(items, customerId, env, fetchImpl, now) {
+  const products = await getProducts(env, fetchImpl)
+  await validateReservationsForCustomer(env.DB, items, customerId, products, now)
+  return products
+}
+
+function parseQuoteItems(items) {
+  try {
+    validateReservationItems(items)
+  } catch (error) {
+    throw new OrderError(error.status ?? 400, error.message)
+  }
+  if (items.length > 20) {
+    throw new OrderError(400, 'Lista de bolsas inválida.')
+  }
+  return items.map(({ productId }) => ({ productId, quantity: 1 }))
+}
+
+async function getServerShippingQuote({ body, items, customerId, env, origin, url, fetchImpl }) {
+  const cep = String(body.cep ?? body.shippingAddress?.postalCode ?? '').replace(/\D/g, '')
+  if (!/^\d{8}$/.test(cep)) throw new OrderError(400, 'Informe um CEP válido para o envio.')
+  if (typeof body.shippingOption !== 'string' || !['pac', 'sedex'].includes(body.shippingOption.toLowerCase())) {
+    throw new OrderError(400, 'Escolha uma opção de envio válida.')
+  }
+
+  const quoteRequest = new Request(new URL('/api/shipping/quote', url), {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Customer-ID': customerId,
+      ...(origin ? { Origin: origin } : {}),
+    },
+    body: JSON.stringify({ cep, items }),
+  })
+  const quoteResponse = await handleShippingQuote(quoteRequest, env, { fetchImpl })
+  if (!quoteResponse.ok) {
+    const data = await quoteResponse.json().catch(() => null)
+    throw new OrderError(quoteResponse.status, data?.error || 'Não foi possível calcular o frete agora.')
+  }
+  const options = await quoteResponse.json()
+  const option = options.find(({ service }) => service.toLowerCase() === body.shippingOption.toLowerCase())
+  if (!option) throw new OrderError(409, 'A opção de envio escolhida não está mais disponível.')
+  return {
+    cep,
+    service: option.service,
+    amountCents: reaisToCents(option.price),
+  }
+}
+
+function buildOrder({ body, products, items, shipping, paymentMethod, orderId, now }) {
+  const productsById = new Map(products.map((product) => [String(product.id), product]))
+  const orderItems = items.map(({ productId }) => {
+    const product = productsById.get(productId)
+    if (!product || product.status !== 'available') {
+      throw new OrderError(409, 'Uma ou mais bolsas não estão disponíveis no momento.')
+    }
+    return {
+      productId,
+      name: String(product.name),
+      image: typeof product.image === 'string' ? product.image : '',
+      unitPriceCents: reaisToCents(product.price),
+    }
+  })
+  const bagsSubtotalCents = orderItems.reduce((total, item) => total + item.unitPriceCents, 0)
+  if (!Number.isSafeInteger(bagsSubtotalCents)) throw new OrderError(422, 'Não foi possível calcular o valor do pedido.')
+  const pixDiscountCents = paymentMethod === 'pix' ? Math.floor((bagsSubtotalCents + 5) / 10) : 0
+  const totalCents = bagsSubtotalCents - pixDiscountCents + shipping.amountCents
+  if (!Number.isSafeInteger(totalCents) || totalCents < 0) throw new OrderError(422, 'Não foi possível calcular o valor do pedido.')
+
+  const reservationExpiresAt = new Date(now + PIX_RESERVATION_HOLD_MS).toISOString()
+  return {
+    id: orderId,
+    customerName: body.customerName.trim(),
+    customerEmail: body.customerEmail.trim(),
+    customerPhone: body.customerPhone.trim(),
+    shippingAddress: {
+      ...body.shippingAddress,
+      postalCode: shipping.cep,
+    },
+    shippingOption: shipping.service,
+    shippingAmountCents: shipping.amountCents,
+    bagsSubtotalCents,
+    pixDiscountCents,
+    totalCents,
+    paymentMethod,
+    paymentStatus: 'aguardando_pix',
+    orderStatus: 'Aguardando pagamento',
+    items: orderItems,
+    paymentExpiresAt: new Date(now + PIX_PAYMENT_WINDOW_MS).toISOString(),
+    reservationExpiresAt,
+  }
+}
+
+export async function createStripeCheckoutSession() {
+  throw new OrderError(501, 'O checkout com cartão será conectado na sub-tarefa 5F.')
+}
+
+export async function handleCreateOrder(request, env, origin, url, {
+  fetchImpl = fetch,
+  now = Date.now(),
+  validateRequest = validateReservations,
+  quoteShipping = getServerShippingQuote,
+  createCardSession = createStripeCheckoutSession,
+} = {}) {
+  if (request.method !== 'POST') return json({ error: 'Método não permitido.' }, 405, origin)
+  if (getPaymentsMode(env) === 'off') return json({ error: 'A finalização de pedidos está temporariamente indisponível.' }, 503, origin)
+  if (!env.DB) return json({ error: 'O armazenamento de reservas ainda não está configurado.' }, 503, origin)
+  if (!env.WORKER_SHARED_SECRET) return json({ error: 'A autenticação interna não está configurada.' }, 503, origin)
+  const customerId = request.headers.get('X-Customer-ID') ?? ''
+  if (!CUSTOMER_ID_PATTERN.test(customerId)) return json({ error: 'Identificador de navegador inválido.' }, 400, origin)
+  const contentLength = Number(request.headers.get('Content-Length') ?? 0)
+  if (contentLength > MAX_ORDER_BODY_BYTES) return json({ error: 'O pedido enviado é muito grande.' }, 413, origin)
+
+  let body
+  try {
+    body = await request.json()
+  } catch {
+    return json({ error: 'O conteúdo enviado não é um JSON válido.' }, 400, origin)
+  }
+  try {
+    validateCustomer(body)
+    const items = parseQuoteItems(body.items)
+    const paymentMethod = body.paymentMethod
+    if (!['pix', 'card'].includes(paymentMethod)) throw new OrderError(400, 'Escolha uma forma de pagamento válida.')
+    const orderId = validateOrderId(body.orderId)
+
+    const products = await validateRequest(items, customerId, env, fetchImpl, now)
+    const shipping = await quoteShipping({ body, items, customerId, env, origin, url, fetchImpl })
+    const order = buildOrder({ body, products, items, shipping, paymentMethod, orderId, now })
+
+    if (paymentMethod === 'card') return await createCardSession({ order, env, origin })
+
+    const claim = await claimReservationsForOrder(env.DB, {
+      productIds: items.map((item) => item.productId),
+      customerId,
+      orderId,
+      paymentMethod,
+      now,
+      expiresAt: now + PIX_RESERVATION_HOLD_MS,
+    })
+    if (!claim.claimed) throw new OrderError(409, 'Uma ou mais bolsas não estão reservadas por este navegador.')
+
+    try {
+      const stored = await sendInternalWrite(env, { action: 'create', order }, { fetchImpl })
+      if (!stored.data?.order?.id) throw new OrderError(503, 'Não foi possível salvar o pedido agora.')
+      return json({
+        orderId: stored.data.order.id,
+        orderNumber: stored.data.order.orderNumber,
+        paymentMethod: order.paymentMethod,
+        paymentStatus: order.paymentStatus,
+        bagsSubtotalCents: order.bagsSubtotalCents,
+        pixDiscountCents: order.pixDiscountCents,
+        shippingOption: order.shippingOption,
+        shippingAmountCents: order.shippingAmountCents,
+        totalCents: order.totalCents,
+        paymentExpiresAt: order.paymentExpiresAt,
+        reservationExpiresAt: order.reservationExpiresAt,
+      }, stored.status === 201 ? 201 : 200, origin)
+    } catch (error) {
+      if (!claim.alreadyClaimed) await rollbackOrderReservationClaim(env.DB, orderId, customerId)
+      throw error
+    }
+  } catch (error) {
+    if (error instanceof OrderError || error instanceof ReservationError) {
+      return json({ error: error.message }, error.status, origin)
+    }
+    return json({ error: 'Não foi possível criar o pedido agora.' }, 503, origin)
+  }
+}
+
+export function handlePaymentsMode(request, origin, mode) {
+  if (request.method !== 'GET') return json({ error: 'Método não permitido.' }, 405, origin)
+  return json({ mode }, 200, origin)
+}
+
+export { ORDER_PATH, PAYMENTS_MODE_PATH }
