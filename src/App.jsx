@@ -5,6 +5,7 @@ import ProductDetailsDialog from './components/ProductDetailsDialog.jsx'
 import CartDialog from './components/CartDialog.jsx'
 import AboutPage from './components/AboutPage.jsx'
 import CheckoutPage from './components/CheckoutPage.jsx'
+import { CustomerOrderPage, PaymentCancelPage, PaymentSuccessPage } from './components/CustomerOrderPages.jsx'
 import OwnerAccess from './components/OwnerAccess.jsx'
 import { products as staticProducts } from './data/products.js'
 import { productMedia } from './data/productMedia.js'
@@ -42,10 +43,22 @@ const defaultStoreSettings = {
   deliveryMax: '15',
 }
 
+function getCustomerRoute(location = window.location) {
+  const url = new URL(location.href)
+  if (url.pathname === '/checkout/success') return { type: 'success', orderId: url.searchParams.get('order_id') ?? '' }
+  if (url.pathname === '/checkout/cancel') return { type: 'cancel', orderId: url.searchParams.get('order_id') ?? '' }
+  const orderPath = /^\/pedido\/([^/]+)\/?$/.exec(url.pathname)
+  if (orderPath) {
+    try { return { type: 'order', orderId: decodeURIComponent(orderPath[1]) } } catch { return { type: 'order', orderId: '' } }
+  }
+  return null
+}
+
 function App() {
   const isOwnerRoute = window.location.pathname.replace(/\/$/, '') === '/admin'
   const hasIdentityCallback = /(?:invite_token|access_token|confirmation_token|recovery_token|email_change_token)=/.test(window.location.hash)
   const [activePage, setActivePage] = useState('shop')
+  const [customerRoute, setCustomerRoute] = useState(() => getCustomerRoute())
   const [products, setProducts] = useState(() => staticProducts.map((product) => ({
     ...product,
     media: productMedia[product.id] ?? { images: [], video: null },
@@ -63,6 +76,12 @@ function App() {
   const [cartOpen, setCartOpen] = useState(false)
   const [cartItems, setCartItems] = useState([])
   const cartCount = countUniqueBags(cartItems)
+
+  useEffect(() => {
+    const handlePopState = () => setCustomerRoute(getCustomerRoute())
+    window.addEventListener('popstate', handlePopState)
+    return () => window.removeEventListener('popstate', handlePopState)
+  }, [])
 
   useEffect(() => {
     try {
@@ -331,6 +350,12 @@ function App() {
     setActivePage('checkout')
   }
 
+  function leaveCustomerRoute(next = '/') {
+    window.history.pushState({}, '', next)
+    setCustomerRoute(getCustomerRoute())
+    if (next === '/') setActivePage('shop')
+  }
+
   if (isOwnerRoute || hasIdentityCallback) return <OwnerAccess />
 
   return (
@@ -349,6 +374,16 @@ function App() {
           <main>
             {activePage === 'about' ? (
               <AboutPage onShopClick={() => setActivePage('shop')} />
+            ) : customerRoute?.type === 'success' ? (
+              <PaymentSuccessPage orderId={customerRoute.orderId} onShop={() => leaveCustomerRoute('/')} />
+            ) : customerRoute?.type === 'cancel' ? (
+              <PaymentCancelPage
+                orderId={customerRoute.orderId}
+                onRetry={() => { leaveCustomerRoute('/'); setActivePage('checkout') }}
+                onShop={() => leaveCustomerRoute('/')}
+              />
+            ) : customerRoute?.type === 'order' ? (
+              <CustomerOrderPage orderId={customerRoute.orderId} onShop={() => leaveCustomerRoute('/')} />
             ) : activePage === 'checkout' ? (
         <CheckoutPage
                 items={cartItems}

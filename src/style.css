@@ -991,6 +991,89 @@ a {
   opacity: 0.72;
 }
 
+.payments-test-banner {
+  width: fit-content;
+  margin: 0 0 1rem;
+  padding: .45rem .85rem;
+  border-radius: 999px;
+  color: #4e2674;
+  background: #f4db90;
+  font-weight: 800;
+  letter-spacing: .08em;
+}
+
+.pix-pay-window {
+  color: #542a77;
+  font-size: 1.1rem;
+  font-weight: 800;
+}
+
+.pix-qr-image {
+  display: block;
+  width: min(16rem, 100%);
+  aspect-ratio: 1;
+  margin: 1rem auto;
+  padding: .6rem;
+  border-radius: 1rem;
+  background: #fff;
+}
+
+.pix-key-value {
+  overflow-wrap: anywhere;
+}
+
+.pix-copy-field textarea {
+  width: 100%;
+  min-height: 6rem;
+  border: 1px solid #cbb8dc;
+  border-radius: .8rem;
+  padding: .75rem;
+  color: #38294b;
+  background: #fff;
+  font: .85rem/1.45 monospace;
+  resize: vertical;
+}
+
+.pix-whatsapp-button {
+  display: block;
+  width: fit-content;
+  margin-top: 1rem;
+  text-align: center;
+  text-decoration: none;
+}
+
+.customer-order-page > h1 {
+  margin-bottom: 1.25rem;
+}
+
+.customer-order-status,
+.customer-order-summary,
+.pix-instructions {
+  display: grid;
+  gap: .65rem;
+  margin: 1rem 0;
+  padding: 1.2rem;
+  border-radius: 1.25rem;
+  background: rgba(244, 238, 250, .9);
+}
+
+.customer-order-status strong {
+  margin-bottom: .45rem;
+  color: #4e2674;
+}
+
+.customer-order-summary p,
+.pix-instructions p {
+  display: flex;
+  justify-content: space-between;
+  gap: .75rem;
+  margin: 0;
+}
+
+.pix-instructions > p:nth-child(2) {
+  display: block;
+}
+
 .checkout-continue-link {
   display: block;
   margin: 14px auto 0;

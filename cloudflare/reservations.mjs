@@ -52,8 +52,8 @@ export async function releaseOrderReservations(db, orderId, productIds = []) {
   const placeholders = ids.map(() => '?').join(', ')
   const result = await db.prepare(`
     DELETE FROM bag_reservations
-    WHERE order_id = ? AND product_id IN (${placeholders})
-  `).bind(orderId, ...ids).run()
+    WHERE (order_id = ? OR cancelled_order_id = ?) AND product_id IN (${placeholders})
+  `).bind(orderId, orderId, ...ids).run()
   return Number(result.meta?.changes ?? 0)
 }
 
@@ -66,9 +66,10 @@ export async function restoreOrderReservations(db, orderId, productIds = []) {
     SET expires_at_ms = COALESCE(order_previous_expires_at_ms, expires_at_ms),
         order_id = NULL,
         order_payment_method = NULL,
-        order_previous_expires_at_ms = NULL
+        order_previous_expires_at_ms = NULL,
+        cancelled_order_id = ?
     WHERE order_id = ? AND product_id IN (${placeholders})
-  `).bind(orderId, ...ids).run()
+  `).bind(orderId, orderId, ...ids).run()
   return Number(result.meta?.changes ?? 0)
 }
 
@@ -89,7 +90,8 @@ export async function claimLatePixReservations(db, { orderId, productIds, now, h
       checkout_grace_extended = 0,
       order_id = excluded.order_id,
       order_payment_method = 'pix',
-      order_previous_expires_at_ms = NULL
+      order_previous_expires_at_ms = NULL,
+      cancelled_order_id = NULL
     WHERE bag_reservations.expires_at_ms <= ? OR bag_reservations.order_id = ?
   `).bind(
     productId,
@@ -319,6 +321,7 @@ export async function claimReservationsForOrder(db, {
     UPDATE bag_reservations
     SET order_previous_expires_at_ms = CASE
           WHEN order_id IS NULL THEN expires_at_ms ELSE order_previous_expires_at_ms END,
+        cancelled_order_id = NULL,
         order_id = ?,
         order_payment_method = ?,
         expires_at_ms = CASE WHEN order_id IS NULL THEN ? ELSE expires_at_ms END

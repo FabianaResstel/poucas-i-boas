@@ -2,6 +2,7 @@ import { handleShippingQuote } from './shipping-quote.mjs'
 import { getPaymentsMode, handleCreateOrder, handlePaymentsMode, ORDER_PATH, PAYMENTS_MODE_PATH } from './orders.mjs'
 import { handleInternalReservationRelease, handleLatePixCheck, runReservationLifecycle } from './lifecycle.mjs'
 import { handleStripeWebhook } from './stripe-webhook.mjs'
+import { handleCustomerOrderRequest } from './customer-orders.mjs'
 import {
   MAX_RESERVATION_PRODUCT_IDS,
   NOT_AVAILABLE_MESSAGE,
@@ -42,7 +43,7 @@ function corsHeaders(origin) {
   return {
     'Access-Control-Allow-Origin': origin,
     'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type, X-Customer-ID',
+    'Access-Control-Allow-Headers': 'Authorization, Content-Type, X-Customer-ID',
     'Access-Control-Max-Age': '86400',
     'Cache-Control': 'no-store',
     'Vary': 'Origin',
@@ -210,7 +211,8 @@ export default {
     const url = new URL(request.url)
     const origin = request.headers.get('Origin')
     const isReservationPath = url.pathname === RESERVATIONS_PATH || url.pathname.startsWith(`${RESERVATIONS_PATH}/`)
-    const isPaymentPath = url.pathname === ORDER_PATH || url.pathname === PAYMENTS_MODE_PATH
+    const isCustomerOrderPath = url.pathname.startsWith(`${ORDER_PATH}/`)
+    const isPaymentPath = url.pathname === ORDER_PATH || url.pathname === PAYMENTS_MODE_PATH || isCustomerOrderPath
 
     if ((url.pathname === QUOTE_PATH || isReservationPath || isPaymentPath) && request.method === 'OPTIONS') {
       if (!isAllowedOrigin(origin, env)) return new Response(null, { status: 403 })
@@ -228,6 +230,7 @@ export default {
     if (isReservationPath) return handleReservationRequest(request, env, origin, url)
     if (url.pathname === PAYMENTS_MODE_PATH) return handlePaymentsMode(request, origin, getPaymentsMode(env))
     if (url.pathname === ORDER_PATH) return handleCreateOrder(request, env, origin, url)
+    if (isCustomerOrderPath) return handleCustomerOrderRequest(request, env, origin, url)
     if (url.pathname === INTERNAL_RESERVATION_RELEASE_PATH) {
       return handleInternalReservationRelease(request, env)
     }

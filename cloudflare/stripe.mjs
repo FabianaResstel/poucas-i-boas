@@ -43,7 +43,7 @@ function makeCheckoutForm(order, { origin, expiresAtSeconds }) {
   form.set('payment_method_types[0]', 'card')
   form.set('client_reference_id', order.id)
   form.set('customer_email', order.customerEmail)
-  form.set('success_url', `${origin}/checkout/success?session_id={CHECKOUT_SESSION_ID}`)
+  form.set('success_url', `${origin}/checkout/success?session_id={CHECKOUT_SESSION_ID}&order_id=${encodeURIComponent(order.id)}`)
   form.set('cancel_url', `${origin}/checkout/cancel?order_id=${encodeURIComponent(order.id)}`)
   form.set('expires_at', String(expiresAtSeconds))
   form.set('metadata[order_id]', order.id)

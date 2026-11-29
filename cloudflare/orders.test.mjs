@@ -22,6 +22,10 @@ const products = [
   { id: 'bag-b', name: 'Bolsa B', price: '200.10', weightGrams: 700, image: '/bag-b.jpg', status: 'available' },
 ]
 const settings = {
+  pixKey: 'francitacollistet@hotmail.com',
+  pixRecipient: 'Francita Collistet',
+  pixCity: 'Vitoria',
+  sellerWhatsapp: '5527999999999',
   originCep: '29090-030',
   boxLength: '30',
   boxWidth: '28',
@@ -267,6 +271,12 @@ test('Pix order prices trusted bags in centavos, recomputes Frenet shipping and 
   assert.equal(sentOrder.totalCents, 29353)
   assert.deepEqual(sentOrder.items.map((item) => item.unitPriceCents), [10005, 20010])
   assert.equal(result.totalCents, 29353)
+  assert.match(sentOrder.customerAccessTokenHash, /^[0-9a-f]{64}$/)
+  assert.equal(JSON.stringify(result).includes(sentOrder.customerAccessTokenHash), false)
+  assert.equal(result.pix.key, settings.pixKey)
+  assert.equal(result.pix.city, settings.pixCity)
+  assert.equal(result.items.length, 2)
+  assert.match(result.customerAccessToken, /^[A-Za-z0-9_-]{43}$/)
   assert.equal(result.paymentStatus, 'aguardando_pix')
   assert.equal(new Date(result.paymentExpiresAt).getTime(), now + 2 * 60 * 60 * 1000)
   assert.equal(new Date(result.reservationExpiresAt).getTime(), now + 24 * 60 * 60 * 1000)

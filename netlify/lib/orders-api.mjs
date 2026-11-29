@@ -58,6 +58,8 @@ function isCents(value) {
 
 function validCreateOrder(order) {
   if (!order || typeof order !== 'object' || !isSafeId(order.id)) return false
+  if (typeof order.customerAccessTokenHash !== 'string'
+    || !/^[0-9a-f]{64}$/.test(order.customerAccessTokenHash)) return false
   if (typeof order.customerName !== 'string' || !order.customerName.trim()
     || typeof order.customerEmail !== 'string' || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(order.customerEmail)
     || typeof order.customerPhone !== 'string' || !order.customerPhone.trim()) return false
@@ -89,6 +91,8 @@ function orderSummary(row) {
     paymentStatus: row.payment_status,
     orderStatus: row.order_status,
     totalCents: Number(row.total_cents),
+    bagsSubtotalCents: Number(row.bags_subtotal_cents),
+    pixDiscountCents: Number(row.pix_discount_cents),
     itemProductIds: (row.items ?? []).map((item) => item.productId),
   }
 }
@@ -105,6 +109,9 @@ function internalStripeOrder(row) {
     stripeSessionId: row.stripe_session_id,
     paymentExpiresAt: row.payment_expires_at,
     reservationExpiresAt: row.reservation_expires_at,
+    customerAccessTokenHash: row.customer_access_token_hash,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
   }
 }
 
@@ -208,10 +215,10 @@ async function createInternalOrder(pool, order) {
         shipping_option, shipping_amount_cents, bags_subtotal_cents,
         pix_discount_cents, total_cents, payment_method, payment_status,
         order_status, items, stripe_session_id, payment_expires_at,
-        reservation_expires_at
+        reservation_expires_at, customer_access_token_hash
       ) VALUES (
         $1, $2, $3, $4, $5::jsonb, $6, $7, $8, $9, $10, $11, $12,
-        $13, $14::jsonb, $15, $16, $17
+        $13, $14::jsonb, $15, $16, $17, $18
       )
       ON CONFLICT (id) DO NOTHING
       RETURNING *
@@ -233,6 +240,7 @@ async function createInternalOrder(pool, order) {
       order.stripeSessionId ?? null,
       order.paymentExpiresAt ?? null,
       order.reservationExpiresAt ?? null,
+      order.customerAccessTokenHash,
     ])
     if (inserted[0]) return json({ order: orderSummary(inserted[0]) }, 201)
     const existing = await lockOrder(client, order.id)

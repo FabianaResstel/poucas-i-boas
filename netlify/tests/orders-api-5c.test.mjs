@@ -17,6 +17,7 @@ const customerData = {
 function makeOrder({ id = crypto.randomUUID(), productIds = [crypto.randomUUID()], method = 'card', expiresAt } = {}) {
   return {
     id,
+    customerAccessTokenHash: 'a'.repeat(64),
     ...customerData,
     shippingOption: 'PAC',
     shippingAmountCents: 1234,

@@ -2,6 +2,7 @@ import {
   claimReservationsForOrder,
   extendCardReservationClaim,
   rollbackOrderReservationClaim,
+  restoreOrderReservations,
   validateReservationItems,
   validateReservationsForCustomer,
   ReservationError,
@@ -12,6 +13,7 @@ import {
   createStripeCheckoutSession as createStripeSession,
   expireStripeCheckoutSession,
 } from './stripe.mjs'
+import { createCustomerAccessToken, hashCustomerAccessToken } from './customer-access.mjs'
 
 const LOCAL_DEV_ORIGIN = 'http://localhost:5173'
 const ORDER_PATH = '/api/orders'
@@ -35,7 +37,7 @@ function responseHeaders(origin) {
     ...(origin ? {
       'Access-Control-Allow-Origin': origin,
       'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-      'Access-Control-Allow-Headers': 'Content-Type, X-Customer-ID',
+      'Access-Control-Allow-Headers': 'Authorization, Content-Type, X-Customer-ID',
       'Access-Control-Max-Age': '86400',
       'Vary': 'Origin',
     } : {}),
@@ -274,11 +276,42 @@ function buildOrder({ body, products, items, shipping, paymentMethod, orderId, n
   }
 }
 
+async function getPixSettings(env, fetchImpl) {
+  let baseUrl
+  try {
+    baseUrl = new URL(env.NETLIFY_BASE_URL)
+  } catch {
+    throw new OrderError(503, 'As instruções do Pix não estão disponíveis agora.')
+  }
+  let response
+  try {
+    response = await fetchImpl(new URL('/api/settings', baseUrl), {
+      headers: { Accept: 'application/json' },
+      signal: AbortSignal.timeout(8000),
+    })
+  } catch {
+    throw new OrderError(503, 'As instruções do Pix não estão disponíveis agora.')
+  }
+  const settings = response.ok ? await response.json().catch(() => null) : null
+  if (typeof settings?.pixKey !== 'string' || !settings.pixKey.trim()
+    || typeof settings.pixRecipient !== 'string' || !settings.pixRecipient.trim()
+    || typeof settings.pixCity !== 'string' || !settings.pixCity.trim()
+    || typeof settings.sellerWhatsapp !== 'string' || !settings.sellerWhatsapp.trim()) {
+    throw new OrderError(503, 'As instruções do Pix não estão disponíveis agora.')
+  }
+  return {
+    key: settings.pixKey.trim(),
+    merchantName: settings.pixRecipient.trim(),
+    city: settings.pixCity.trim(),
+    sellerWhatsapp: settings.sellerWhatsapp.trim(),
+  }
+}
+
 export async function createStripeCheckoutSession({ order, env, origin, expiresAtSeconds, fetchImpl = fetch }) {
   return createStripeSession({ order, env, origin, expiresAtSeconds, fetchImpl })
 }
 
-async function createCardOrder({ order, items, customerId, env, origin, now, fetchImpl, createCardSession }) {
+async function createCardOrder({ order, items, customerId, customerAccessToken, env, origin, now, fetchImpl, createCardSession }) {
   const paymentExpiresAt = new Date(order.paymentExpiresAt).getTime()
   const reservationExpiresAt = paymentExpiresAt + CARD_RESERVATION_GRACE_MS
   const claim = await claimReservationsForOrder(env.DB, {
@@ -330,6 +363,7 @@ async function createCardOrder({ order, items, customerId, env, origin, now, fet
       orderNumber: savedOrder.orderNumber,
       paymentMethod: 'card',
       paymentStatus: 'aguardando_cartao',
+      customerAccessToken,
       checkoutUrl: session.url,
       paymentExpiresAt: paymentExpiry,
       reservationExpiresAt: new Date(actualReservationExpiry).toISOString(),
@@ -390,11 +424,16 @@ export async function handleCreateOrder(request, env, origin, url, {
 
     const products = await validateRequest(items, customerId, env, fetchImpl, now)
     const shipping = await quoteShipping({ body, items, customerId, env, origin, url, fetchImpl })
+    const pixSettings = paymentMethod === 'pix' ? await getPixSettings(env, fetchImpl) : null
     const cardExpiresAtSeconds = paymentMethod === 'card' ? Math.floor(now / 1000) + CARD_SESSION_TTL_SECONDS : null
-    const order = buildOrder({ body, products, items, shipping, paymentMethod, orderId, now, cardExpiresAtSeconds })
+    const customerAccessToken = createCustomerAccessToken()
+    const order = {
+      ...buildOrder({ body, products, items, shipping, paymentMethod, orderId, now, cardExpiresAtSeconds }),
+      customerAccessTokenHash: await hashCustomerAccessToken(customerAccessToken),
+    }
 
     if (paymentMethod === 'card') {
-      return await createCardOrder({ order, items, customerId, env, origin, now, fetchImpl, createCardSession })
+      return await createCardOrder({ order, items, customerId, customerAccessToken, env, origin, now, fetchImpl, createCardSession })
     }
 
     const claim = await claimReservationsForOrder(env.DB, {
@@ -413,6 +452,9 @@ export async function handleCreateOrder(request, env, origin, url, {
       return json({
         orderId: stored.data.order.id,
         orderNumber: stored.data.order.orderNumber,
+        customerAccessToken,
+        items: order.items.map(({ name, unitPriceCents }) => ({ name, unitPriceCents })),
+        pix: pixSettings,
         paymentMethod: order.paymentMethod,
         paymentStatus: order.paymentStatus,
         bagsSubtotalCents: order.bagsSubtotalCents,

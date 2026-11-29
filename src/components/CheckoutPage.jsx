@@ -2,11 +2,12 @@ import { useEffect, useRef, useState } from 'react'
 import { formatPrice } from '../data/products.js'
 import { getUniqueCartItems } from '../data/cart.js'
 import { calculateCheckoutTotal, cartContentsChanged, getEmptyCheckoutMessage, shouldShowCheckoutDetails } from '../data/checkout.js'
+import { calculatePixAmounts } from '../data/pix.js'
+import { saveCustomerOrder, customerOrderUrl } from '../data/customer-orders.js'
 
 const paymentMethods = [
-  { id: 'card', label: 'Cartão de crédito', description: 'Pague com seu cartão de crédito.' },
-  { id: 'paypal', label: 'PayPal', description: 'Use sua conta PayPal.' },
-  { id: 'pix', label: 'Pix', description: 'Pague com Pix.' },
+  { id: 'card', label: 'Cartão', description: 'Pague com cartão pelo ambiente seguro do Stripe.' },
+  { id: 'pix', label: 'Pix', description: 'Ganhe 10% de desconto nas bolsas.' },
 ]
 
 const shippingApiUrl = import.meta.env.DEV
@@ -25,6 +26,13 @@ function CheckoutPage({ items, customerId, reservationCountdown, reservationExpi
   const previousItemIds = useRef(itemIds)
   const quoteRequestId = useRef(0)
   const [paymentMethod, setPaymentMethod] = useState(null)
+  const [paymentsMode, setPaymentsMode] = useState(null)
+  const [paymentsError, setPaymentsError] = useState('')
+  const [isSubmitting, setIsSubmitting] = useState(false)
+  const [customerName, setCustomerName] = useState('')
+  const [customerEmail, setCustomerEmail] = useState('')
+  const [customerPhone, setCustomerPhone] = useState('')
+  const [address, setAddress] = useState({ street: '', number: '', neighborhood: '', complement: '', city: '', state: '' })
   const [cep, setCep] = useState('')
   const [cepError, setCepError] = useState('')
   const [shippingStepComplete, setShippingStepComplete] = useState(false)
@@ -35,6 +43,28 @@ function CheckoutPage({ items, customerId, reservationCountdown, reservationExpi
   const subtotal = uniqueItems.reduce((sum, item) => sum + item.product.price, 0)
   const selectedOption = selectedShipping == null ? null : shippingOptions[selectedShipping]
   const total = calculateCheckoutTotal(subtotal, selectedOption)
+  const bagsSubtotalCents = Math.round(subtotal * 100)
+  const shippingCents = selectedOption ? Math.round((selectedOption.free ? 0 : selectedOption.price) * 100) : 0
+  const pixAmounts = selectedOption ? calculatePixAmounts(bagsSubtotalCents, shippingCents) : null
+
+  useEffect(() => {
+    let active = true
+    fetch(`${shippingApiUrl}/api/payments/mode`, { referrerPolicy: 'no-referrer' })
+      .then((response) => {
+        if (!response.ok) throw new Error('mode')
+        return response.json()
+      })
+      .then(({ mode }) => {
+        if (active) setPaymentsMode(['off', 'test', 'live'].includes(mode) ? mode : 'off')
+      })
+      .catch(() => {
+        if (active) {
+          setPaymentsMode('off')
+          setPaymentsError('Não foi possível verificar as formas de pagamento. Tente novamente em instantes.')
+        }
+      })
+    return () => { active = false }
+  }, [])
 
   useEffect(() => {
     if (!cartContentsChanged(previousItemIds.current, itemIds)) return
@@ -110,6 +140,64 @@ function CheckoutPage({ items, customerId, reservationCountdown, reservationExpi
     }
   }
 
+  function updateAddress(field, value) {
+    setAddress((current) => ({ ...current, [field]: value }))
+  }
+
+  async function handlePayment() {
+    setPaymentsError('')
+    if (!paymentsMode || paymentsMode === 'off') {
+      setPaymentsError('Pagamentos indisponíveis no momento.')
+      return
+    }
+    if (!customerId || !paymentMethod || !selectedOption || !shippingStepComplete) {
+      setPaymentsError('Confira seus dados, calcule o frete e escolha uma forma de pagamento.')
+      return
+    }
+    const fullAddress = { ...address, postalCode: cep.replace(/\D/g, '') }
+    if (!customerName.trim() || !customerEmail.trim() || !customerPhone.trim()
+      || !fullAddress.street.trim() || !fullAddress.number.trim() || !fullAddress.neighborhood.trim()
+      || !fullAddress.city.trim() || !fullAddress.state.trim()) {
+      setPaymentsError('Preencha seus dados e o endereço completo para continuar.')
+      return
+    }
+
+    setIsSubmitting(true)
+    try {
+      const response = await fetch(`${shippingApiUrl}/api/orders`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Customer-ID': customerId },
+        referrerPolicy: 'no-referrer',
+        body: JSON.stringify({
+          customerName,
+          customerEmail,
+          customerPhone,
+          shippingAddress: fullAddress,
+          cep,
+          items: uniqueItems.map(({ product }) => ({ productId: String(product.id), quantity: 1 })),
+          shippingOption: selectedOption.service,
+          paymentMethod,
+        }),
+      })
+      const order = await response.json().catch(() => null)
+      if (!response.ok) {
+        if (response.status === 409) onReservationInvalid?.()
+        throw new Error(order?.error || 'Não foi possível criar o pedido. Confira sua reserva e tente novamente.')
+      }
+      saveCustomerOrder(order.orderId, order.customerAccessToken, paymentMethod === 'pix' ? order : null)
+      if (paymentMethod === 'card' && typeof order.checkoutUrl === 'string') {
+        window.location.assign(order.checkoutUrl)
+        return
+      }
+      window.history.pushState({}, '', customerOrderUrl(order.orderId, order.customerAccessToken))
+      window.dispatchEvent(new PopStateEvent('popstate'))
+    } catch (error) {
+      setPaymentsError(error.message || 'Não foi possível concluir seu pedido. Verifique a conexão e tente novamente.')
+    } finally {
+      setIsSubmitting(false)
+    }
+  }
+
   if (!shouldShowCheckoutDetails(uniqueItems)) {
     return (
       <section className="checkout-page" aria-labelledby="checkout-title">
@@ -136,8 +224,9 @@ function CheckoutPage({ items, customerId, reservationCountdown, reservationExpi
       <div className="checkout-heading">
         <p className="dialog-eyebrow">Quase lá</p>
         <h1 id="checkout-title">Finalizar pedido</h1>
-        <p>Esta é uma prévia da experiência de compra. Nenhum pagamento será processado.</p>
+        <p>Confira seus dados e escolha como deseja pagar.</p>
       </div>
+      {paymentsMode === 'test' && <p className="payments-test-banner" role="status">MODO TESTE</p>}
       {reservationNotice && (
         <div className="cart-reservation-notice checkout-reservation-notice" role="status">
           <span>{reservationNotice}</span>
@@ -219,27 +308,43 @@ function CheckoutPage({ items, customerId, reservationCountdown, reservationExpi
             {shippingStepComplete && (
               <div className="checkout-address-section" aria-labelledby="address-title">
                 <h3 id="address-title">Dados para entrega</h3>
-                <p className="checkout-form-help">Preencha o endereço onde deseja receber o pedido.</p>
+                <p className="checkout-form-help">Usaremos esses dados somente para preparar e entregar seu pedido.</p>
                 <div className="checkout-field-grid">
                   <label className="checkout-field checkout-field-full">
                     Nome completo
-                    <input type="text" autoComplete="name" placeholder="Seu nome" />
+                    <input type="text" autoComplete="name" value={customerName} onChange={(event) => setCustomerName(event.target.value)} />
                   </label>
                   <label className="checkout-field checkout-field-full">
-                    Endereço e número
-                    <input type="text" autoComplete="street-address" placeholder="Rua, avenida e número" />
+                    E-mail
+                    <input type="email" autoComplete="email" value={customerEmail} onChange={(event) => setCustomerEmail(event.target.value)} />
+                  </label>
+                  <label className="checkout-field checkout-field-full">
+                    Telefone / WhatsApp
+                    <input type="tel" autoComplete="tel" value={customerPhone} onChange={(event) => setCustomerPhone(event.target.value)} />
+                  </label>
+                  <label className="checkout-field checkout-field-full">
+                    Rua ou avenida
+                    <input type="text" autoComplete="address-line1" value={address.street} onChange={(event) => updateAddress('street', event.target.value)} />
+                  </label>
+                  <label className="checkout-field">
+                    Número
+                    <input type="text" value={address.number} onChange={(event) => updateAddress('number', event.target.value)} />
                   </label>
                   <label className="checkout-field">
                     Bairro
-                    <input type="text" autoComplete="address-level3" placeholder="Seu bairro" />
+                    <input type="text" autoComplete="address-level3" value={address.neighborhood} onChange={(event) => updateAddress('neighborhood', event.target.value)} />
                   </label>
                   <label className="checkout-field">
                     Complemento <span className="checkout-optional">(opcional)</span>
-                    <input type="text" autoComplete="address-line2" placeholder="Apto, bloco..." />
+                    <input type="text" autoComplete="address-line2" value={address.complement} onChange={(event) => updateAddress('complement', event.target.value)} />
                   </label>
-                  <label className="checkout-field checkout-field-full">
-                    Cidade / UF
-                    <input type="text" autoComplete="address-level2" placeholder="Cidade / Estado" />
+                  <label className="checkout-field">
+                    Cidade
+                    <input type="text" autoComplete="address-level2" value={address.city} onChange={(event) => updateAddress('city', event.target.value)} />
+                  </label>
+                  <label className="checkout-field">
+                    Estado (UF)
+                    <input type="text" autoComplete="address-level1" maxLength={2} value={address.state} onChange={(event) => updateAddress('state', event.target.value.toUpperCase())} />
                   </label>
                 </div>
               </div>
@@ -248,8 +353,11 @@ function CheckoutPage({ items, customerId, reservationCountdown, reservationExpi
 
           <section className="checkout-panel" aria-labelledby="payment-title">
             <h2 id="payment-title">Forma de pagamento</h2>
-            <div className="payment-method-list">
-              {paymentMethods.map((method) => (
+            {paymentsMode === 'off' ? (
+              <p className="checkout-form-help" role="status">Pagamentos indisponíveis no momento.</p>
+            ) : paymentsMode ? (
+              <div className="payment-method-list">
+                {paymentMethods.map((method) => (
                 <label
                   className={`payment-method${paymentMethod === method.id ? ' is-selected' : ''}`}
                   key={method.id}
@@ -266,45 +374,20 @@ function CheckoutPage({ items, customerId, reservationCountdown, reservationExpi
                     <small>{method.description}</small>
                   </span>
                 </label>
-              ))}
-            </div>
-
-            {paymentMethod === 'card' && (
-              <div className="payment-preview" aria-label="Prévia dos dados do cartão">
-                <label className="checkout-field checkout-field-full">
-                  Nome no cartão
-                  <input type="text" autoComplete="off" placeholder="Como aparece no cartão" />
-                </label>
-                <label className="checkout-field checkout-field-full">
-                  Número do cartão
-                  <input type="text" inputMode="numeric" autoComplete="off" placeholder="0000 0000 0000 0000" />
-                </label>
-                <div className="checkout-field-grid">
-                  <label className="checkout-field">
-                    Validade
-                    <input type="text" inputMode="numeric" autoComplete="off" placeholder="MM/AA" />
-                  </label>
-                  <label className="checkout-field">
-                    Código de segurança
-                    <input type="text" inputMode="numeric" autoComplete="off" placeholder="CVV" />
-                  </label>
-                </div>
+                ))}
               </div>
-            )}
-
-            {paymentMethod === 'paypal' && (
-              <div className="payment-preview payment-provider-preview" role="status">
-                <strong>PayPal</strong>
-                <p>Você poderá entrar na sua conta PayPal quando essa forma de pagamento estiver disponível.</p>
-              </div>
+            ) : (
+              <p className="checkout-form-help" role="status">Verificando formas de pagamento…</p>
             )}
 
             {paymentMethod === 'pix' && (
               <div className="payment-preview pix-preview" role="status">
-                <div className="pix-code-placeholder" aria-hidden="true">PIX</div>
-                <p>O código ou QR Code Pix será exibido aqui quando essa forma de pagamento estiver disponível.</p>
+                <strong>10% de desconto nas bolsas</strong>
+                <p>Frete sem desconto: {formatPrice(shippingCents / 100)}.</p>
+                {pixAmounts && <p>Total estimado no Pix: <strong>{formatPrice(pixAmounts.totalCents / 100)}</strong></p>}
               </div>
             )}
+            {paymentsError && <p className="checkout-form-error" role="alert">{paymentsError}</p>}
           </section>
         </div>
 
@@ -337,10 +420,18 @@ function CheckoutPage({ items, customerId, reservationCountdown, reservationExpi
                 : 'Aguardando CEP'}
             </strong>
           </p>
-          {total !== null && <p className="checkout-total checkout-order-total"><span>Total</span><strong>{formatPrice(total)}</strong></p>}
-          <button className="primary-action checkout-placeholder" type="button" disabled>
-            Formas de pagamento em breve
-          </button>
+          {paymentMethod === 'pix' && pixAmounts && (
+            <>
+              <p className="checkout-total"><span>Desconto Pix nas bolsas</span><strong>−{formatPrice(pixAmounts.discountCents / 100)}</strong></p>
+              <p className="checkout-shipping-note"><span>Frete integral</span><strong>{formatPrice(shippingCents / 100)}</strong></p>
+            </>
+          )}
+          {total !== null && <p className="checkout-total checkout-order-total"><span>Total{paymentMethod === 'pix' ? ' no Pix' : ''}</span><strong>{formatPrice(paymentMethod === 'pix' && pixAmounts ? pixAmounts.totalCents / 100 : total)}</strong></p>}
+          {paymentsMode && paymentsMode !== 'off' && (
+            <button className="primary-action checkout-placeholder" type="button" onClick={handlePayment} disabled={isSubmitting || !paymentMethod || !selectedOption || !customerId}>
+              {isSubmitting ? 'Preparando seu pedido…' : paymentMethod === 'card' ? 'Pagar com cartão' : paymentMethod === 'pix' ? 'Gerar Pix' : 'Escolha como pagar'}
+            </button>
+          )}
           <button className="checkout-continue-link" type="button" onClick={onContinueShopping}>
             Continuar comprando
           </button>
