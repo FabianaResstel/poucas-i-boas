@@ -1,14 +1,13 @@
 import { getDatabase } from '@netlify/database'
 import { createOrdersApi } from '../lib/orders-api.mjs'
+import { getReservationWorkerEndpoint } from '../lib/reservation-actions.mjs'
 
 const { pool } = getDatabase()
 
 async function checkLatePixAvailability({ orderId, productIds }) {
-  const workerUrl = process.env.RESERVATION_WORKER_URL
+  const endpoint = getReservationWorkerEndpoint('/api/internal/reservations/late-pix-check')
   const workerSecret = process.env.WORKER_SHARED_SECRET
-  if (!workerUrl || !workerSecret) throw new Error('Late Pix availability check is not configured.')
-
-  const endpoint = new URL('/api/internal/reservations/late-pix-check', workerUrl)
+  if (!endpoint || !workerSecret) throw new Error('Late Pix availability check is not configured.')
   const response = await fetch(endpoint, {
     method: 'POST',
     headers: {

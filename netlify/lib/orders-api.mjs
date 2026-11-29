@@ -111,8 +111,12 @@ function adminOrder(row) {
   }
 }
 
-function reservationRelease(productIds) {
-  return { type: 'release', productIds: [...new Set(productIds)] }
+function reservationRelease(productIds, orderId) {
+  return {
+    type: 'release',
+    productIds: [...new Set(productIds)],
+    ...(orderId ? { orderId } : {}),
+  }
 }
 
 async function withTransaction(pool, callback) {
@@ -139,11 +143,14 @@ async function lockOrder(client, id) {
   return rows[0] ?? null
 }
 
-function transitionPayment(row, nextStatus, { cancelOrder = false, prepare = false } = {}) {
+function transitionPayment(row, nextStatus, { cancelOrder = false, prepare = false, allowLatePix = false } = {}) {
   if (!paymentStatuses.has(nextStatus)) return { error: 'Status de pagamento inválido.' }
   if (row.payment_status === nextStatus) return { row, changed: false }
   if (['cancelado', 'expirado'].includes(row.payment_status)
     && ['cancelado', 'expirado'].includes(nextStatus)) return { row, changed: false }
+  if (allowLatePix && row.payment_status === 'expirado' && row.payment_method === 'pix' && nextStatus === 'pago') {
+    return { nextStatus, orderStatus: prepare ? 'Em preparação' : row.order_status, changed: true }
+  }
   if (!pendingStatuses.includes(row.payment_status)) return { error: 'O pedido não permite essa alteração.' }
   if (nextStatus === 'aguardando_pix' || nextStatus === 'aguardando_cartao') {
     return { error: 'O pedido não permite essa alteração.' }
@@ -227,6 +234,13 @@ async function mutateInternalOrder(pool, body) {
   return withTransaction(pool, async (client) => {
     const row = await lockOrder(client, body.orderId)
     if (!row) return fixedError(404, 'Pedido não encontrado.')
+    if (body.action === 'expire' && row.payment_status === 'pago') {
+      return json({
+        order: orderSummary(row),
+        idempotent: true,
+        reservationAction: reservationRelease((row.items ?? []).map((item) => item.productId), row.id),
+      })
+    }
     const result = await updatePayment(client, row, requestedStatus, {
       cancelOrder: action?.cancelOrder ?? requestedStatus === 'cancelado',
       prepare: action?.prepare ?? requestedStatus === 'pago',
@@ -243,9 +257,9 @@ async function mutateInternalOrder(pool, body) {
       order: summary,
       idempotent: !result.changed,
       reservationAction: body.action === 'cancel'
-        ? { type: 'keep', productIds: summary.itemProductIds }
-        : requestedStatus === 'pago' || requestedStatus === 'expirado' || requestedStatus === 'cancelado'
-          ? reservationRelease(summary.itemProductIds)
+        ? { type: 'keep', orderId: body.orderId, productIds: summary.itemProductIds }
+      : requestedStatus === 'pago' || requestedStatus === 'expirado' || requestedStatus === 'cancelado'
+          ? reservationRelease(summary.itemProductIds, body.orderId)
           : null,
     })
   })
@@ -278,13 +292,15 @@ async function confirmPix(pool, body, checkAvailability) {
     if (row.payment_status === 'pago') return json({
       order: adminOrder(row),
       idempotent: true,
-      reservationAction: reservationRelease((row.items ?? []).map((item) => item.productId)),
+      reservationAction: reservationRelease((row.items ?? []).map((item) => item.productId), row.id),
     })
-    if (row.payment_method !== 'pix' || row.payment_status !== 'aguardando_pix') {
+    if (row.payment_method !== 'pix' || !['aguardando_pix', 'expirado'].includes(row.payment_status)) {
       return fixedError(409, 'O pedido não está aguardando confirmação Pix.')
     }
 
-    const late = !row.reservation_expires_at || new Date(row.reservation_expires_at).getTime() <= Date.now()
+    const late = row.payment_status === 'expirado'
+      || !row.reservation_expires_at
+      || new Date(row.reservation_expires_at).getTime() <= Date.now()
     const productIds = [...new Set((row.items ?? []).map((item) => item.productId))]
     if (late) {
       const { rows: products } = await client.query(
@@ -304,7 +320,7 @@ async function confirmPix(pool, body, checkAvailability) {
       if (available !== true) return fixedError(409, latePixUnavailable)
     }
 
-    const result = await updatePayment(client, row, 'pago', { prepare: true })
+    const result = await updatePayment(client, row, 'pago', { prepare: true, allowLatePix: late })
     if (result.error) return fixedError(409, result.error)
     await client.query(
       "UPDATE products SET status = 'sold', updated_at = NOW() WHERE id = ANY($1::text[])",
@@ -313,7 +329,7 @@ async function confirmPix(pool, body, checkAvailability) {
     return json({
       order: adminOrder(result.row),
       idempotent: !result.changed,
-      reservationAction: reservationRelease(productIds),
+      reservationAction: reservationRelease(productIds, row.id),
     })
   })
 }
@@ -327,14 +343,14 @@ async function cancelDashboardOrder(pool, body) {
     if (row.payment_status === 'cancelado') return json({
       order: adminOrder(row),
       idempotent: true,
-      reservationAction: reservationRelease((row.items ?? []).map((item) => item.productId)),
+      reservationAction: reservationRelease((row.items ?? []).map((item) => item.productId), row.id),
     })
     const result = await updatePayment(client, row, 'cancelado', { cancelOrder: true })
     if (result.error) return fixedError(409, result.error)
     return json({
       order: adminOrder(result.row),
       idempotent: false,
-      reservationAction: reservationRelease((row.items ?? []).map((item) => item.productId)),
+      reservationAction: reservationRelease((row.items ?? []).map((item) => item.productId), row.id),
     })
   })
 }
@@ -394,7 +410,7 @@ async function markSold(pool, body) {
       product: { id: product.id, status: 'sold' },
       ...(order ? { order: orderSummary(order) } : {}),
       idempotent: product.status === 'sold',
-      reservationAction: reservationRelease(productIds),
+      reservationAction: reservationRelease(productIds, order?.id),
     })
   })
 }

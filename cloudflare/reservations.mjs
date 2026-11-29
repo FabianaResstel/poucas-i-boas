@@ -41,7 +41,90 @@ export async function hashClientIp(ipAddress) {
 }
 
 export async function cleanupExpiredReservations(db, now) {
-  await db.prepare('DELETE FROM bag_reservations WHERE expires_at_ms <= ?').bind(now).run()
+  // Order claims must pass through the lifecycle handler so the canonical
+  // Netlify order status is updated before its reservation is released.
+  await db.prepare('DELETE FROM bag_reservations WHERE expires_at_ms <= ? AND order_id IS NULL').bind(now).run()
+}
+
+export async function releaseOrderReservations(db, orderId, productIds = []) {
+  const ids = [...new Set(productIds)]
+  if (!orderId || !ids.length) return 0
+  const placeholders = ids.map(() => '?').join(', ')
+  const result = await db.prepare(`
+    DELETE FROM bag_reservations
+    WHERE order_id = ? AND product_id IN (${placeholders})
+  `).bind(orderId, ...ids).run()
+  return Number(result.meta?.changes ?? 0)
+}
+
+export async function restoreOrderReservations(db, orderId, productIds = []) {
+  const ids = [...new Set(productIds)]
+  if (!orderId || !ids.length) return 0
+  const placeholders = ids.map(() => '?').join(', ')
+  const result = await db.prepare(`
+    UPDATE bag_reservations
+    SET expires_at_ms = COALESCE(order_previous_expires_at_ms, expires_at_ms),
+        order_id = NULL,
+        order_payment_method = NULL,
+        order_previous_expires_at_ms = NULL
+    WHERE order_id = ? AND product_id IN (${placeholders})
+  `).bind(orderId, ...ids).run()
+  return Number(result.meta?.changes ?? 0)
+}
+
+export async function claimLatePixReservations(db, { orderId, productIds, now, holdMs = 5 * 60 * 1000 }) {
+  const ids = [...new Set(productIds)]
+  if (!orderId || !ids.length || ids.length !== productIds.length || typeof db.batch !== 'function') return false
+
+  const statements = ids.map((productId) => db.prepare(`
+    INSERT INTO bag_reservations (
+      product_id, customer_id, ip_hash, reserved_at_ms, expires_at_ms,
+      checkout_grace_extended, order_id, order_payment_method, order_previous_expires_at_ms
+    ) VALUES (?, ?, ?, ?, ?, 0, ?, 'pix', NULL)
+    ON CONFLICT(product_id) DO UPDATE SET
+      customer_id = excluded.customer_id,
+      ip_hash = excluded.ip_hash,
+      reserved_at_ms = excluded.reserved_at_ms,
+      expires_at_ms = excluded.expires_at_ms,
+      checkout_grace_extended = 0,
+      order_id = excluded.order_id,
+      order_payment_method = 'pix',
+      order_previous_expires_at_ms = NULL
+    WHERE bag_reservations.expires_at_ms <= ? OR bag_reservations.order_id = ?
+  `).bind(
+    productId,
+    `late-pix:${orderId}`,
+    'late-pix',
+    now,
+    now + holdMs,
+    orderId,
+    now,
+    orderId,
+  ))
+
+  try {
+    await db.batch(statements)
+    const placeholders = ids.map(() => '?').join(', ')
+    const claimed = await db.prepare(`
+      SELECT product_id FROM bag_reservations
+      WHERE order_id = ? AND product_id IN (${placeholders})
+    `).bind(orderId, ...ids).all()
+    if ((claimed.results ?? []).length === ids.length) return true
+    await releaseOrderReservations(db, orderId, ids)
+    return false
+  } catch {
+    return false
+  }
+}
+
+export async function extendCardReservationClaim(db, { orderId, expiresAt }) {
+  if (!orderId || !Number.isSafeInteger(expiresAt)) return 0
+  const result = await db.prepare(`
+    UPDATE bag_reservations
+    SET expires_at_ms = MAX(expires_at_ms, ?)
+    WHERE order_id = ? AND order_payment_method = 'card'
+  `).bind(expiresAt, orderId).run()
+  return Number(result.meta?.changes ?? 0)
 }
 
 function reservationFromRow(row) {
@@ -52,12 +135,14 @@ function reservationFromRow(row) {
     ipHash: row.ip_hash,
     reservedAt: Number(row.reserved_at_ms),
     expiresAt: Number(row.expires_at_ms),
+    orderId: row.order_id ?? null,
+    orderPaymentMethod: row.order_payment_method ?? null,
   }
 }
 
 async function readReservation(db, productId) {
   return reservationFromRow(await db.prepare(`
-    SELECT product_id, customer_id, ip_hash, reserved_at_ms, expires_at_ms
+    SELECT product_id, customer_id, ip_hash, reserved_at_ms, expires_at_ms, order_id, order_payment_method
     FROM bag_reservations
     WHERE product_id = ?
   `).bind(productId).first())
@@ -71,7 +156,7 @@ export async function getReservationStatuses(db, productIds, customerId, now = D
   const result = await db.prepare(`
     SELECT product_id, customer_id, expires_at_ms
     FROM bag_reservations
-    WHERE product_id IN (${placeholders}) AND expires_at_ms > ?
+    WHERE product_id IN (${placeholders}) AND (expires_at_ms > ? OR order_id IS NOT NULL)
   `).bind(...ids, now).all()
   return (result.results ?? []).map((row) => ({
     productId: row.product_id,
@@ -92,9 +177,11 @@ export async function reserveBag(db, {
   await cleanupExpiredReservations(db, now)
   const current = await readReservation(db, productId)
   if (current && current.expiresAt > now) {
+    if (current.orderId) return { kind: 'conflict' }
     if (current.customerId === customerId) return { kind: 'reserved', reservation: current, existing: true }
     return { kind: 'conflict' }
   }
+  if (current?.orderId) return { kind: 'conflict' }
 
   const expiresAt = now + reservationMinutes * 60 * 1000
   const inserted = reservationFromRow(await db.prepare(`
@@ -111,7 +198,7 @@ export async function reserveBag(db, {
       ip_hash = excluded.ip_hash,
       reserved_at_ms = excluded.reserved_at_ms,
       expires_at_ms = excluded.expires_at_ms
-    WHERE bag_reservations.expires_at_ms <= ?
+    WHERE bag_reservations.expires_at_ms <= ? AND bag_reservations.order_id IS NULL
     RETURNING product_id, customer_id, ip_hash, reserved_at_ms, expires_at_ms
   `).bind(
     productId,
@@ -130,6 +217,7 @@ export async function reserveBag(db, {
   if (inserted) return { kind: 'reserved', reservation: inserted, existing: false }
 
   const latest = await readReservation(db, productId)
+  if (latest?.orderId) return { kind: 'conflict' }
   if (latest && latest.expiresAt > now) {
     if (latest.customerId === customerId) return { kind: 'reserved', reservation: latest, existing: true }
     return { kind: 'conflict' }

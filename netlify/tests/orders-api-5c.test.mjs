@@ -149,7 +149,7 @@ test('Worker create and payment transitions are idempotent and keep customer dat
     const paidAgain = await paid()
     assert.equal(paidFirst.status, 200)
     const paidAgainBody = await responseBody(paidAgain)
-    assert.deepEqual(paidAgainBody.reservationAction, { type: 'release', productIds: [productId] })
+    assert.deepEqual(paidAgainBody.reservationAction, { type: 'release', productIds: [productId], orderId })
     assert.equal(paidAgainBody.idempotent, true)
     const { rows: saved } = await pool.query('SELECT payment_status, order_status FROM orders WHERE id = $1', [orderId])
     assert.deepEqual(saved[0], { payment_status: 'pago', order_status: 'Em preparação' })
@@ -191,8 +191,8 @@ test('Worker cancellation and expiry repeat safely without returning customer fi
       assert.equal(secondBody.idempotent, true)
       assert.equal(JSON.stringify(secondBody).includes(customerData.customerEmail), false)
       assert.deepEqual(secondBody.reservationAction, action === 'cancel'
-        ? { type: 'keep', productIds: order.items.map((item) => item.productId) }
-        : { type: 'release', productIds: order.items.map((item) => item.productId) })
+        ? { type: 'keep', orderId: order.id, productIds: order.items.map((item) => item.productId) }
+        : { type: 'release', productIds: order.items.map((item) => item.productId), orderId: order.id })
       if (action === 'cancel') {
         const expiredEvent = await api.internal(request('/api/internal/orders', 'PATCH', {
           action: 'expire',
@@ -223,8 +223,8 @@ test('mark sold confirms an open Pix order and requests idempotent reservation r
     const first = await api.markSold(request('/api/admin/products/mark-sold', 'POST', { productId: productIds[0] }))
     const second = await api.markSold(request('/api/admin/products/mark-sold', 'POST', { productId: productIds[0] }))
     assert.equal(first.status, 200)
-    assert.deepEqual((await responseBody(first)).reservationAction, { type: 'release', productIds })
-    assert.deepEqual((await responseBody(second)).reservationAction, { type: 'release', productIds })
+    assert.deepEqual((await responseBody(first)).reservationAction, { type: 'release', productIds, orderId })
+    assert.deepEqual((await responseBody(second)).reservationAction, { type: 'release', productIds, orderId })
     const { rows } = await pool.query('SELECT payment_status, order_status FROM orders WHERE id = $1', [orderId])
     assert.deepEqual(rows[0], { payment_status: 'pago', order_status: 'Em preparação' })
   } finally {
@@ -285,6 +285,13 @@ test('late Pix confirmation succeeds only when the Worker availability hook perm
       })
       const created = await api.internal(request('/api/internal/orders', 'POST', { action: 'create', order }))
       assert.equal(created.status, 201)
+      if (index === 0) {
+        const expired = await api.internal(request('/api/internal/orders', 'PATCH', {
+          action: 'expire',
+          orderId: orderIds[index],
+        }))
+        assert.equal(expired.status, 200)
+      }
     }
     const allowed = await availableApi.dashboard(request('/api/admin/orders', 'POST', { action: 'confirm_pix', orderId: orderIds[0] }))
     const denied = await blockedApi.dashboard(request('/api/admin/orders', 'POST', { action: 'confirm_pix', orderId: orderIds[1] }))
@@ -292,7 +299,7 @@ test('late Pix confirmation succeeds only when the Worker availability hook perm
     const allowedBody = await responseBody(allowed)
     assert.equal(allowedBody.order.paymentStatus, 'pago')
     assert.equal(allowedBody.order.orderStatus, 'Em preparação')
-    assert.deepEqual(allowedBody.reservationAction, { type: 'release', productIds: [productIds[0]] })
+    assert.deepEqual(allowedBody.reservationAction, { type: 'release', productIds: [productIds[0]], orderId: orderIds[0] })
     assert.equal(denied.status, 409)
     assert.deepEqual(await responseBody(denied), { error: 'Bolsa não está mais disponível – devolva o Pix ao cliente' })
     const { rows } = await pool.query('SELECT payment_status FROM orders WHERE id = $1', [orderIds[1]])

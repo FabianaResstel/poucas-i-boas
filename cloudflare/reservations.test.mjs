@@ -14,12 +14,12 @@ class MemoryD1 {
       async run() {
         if (sql.trimStart().startsWith('DELETE FROM bag_reservations WHERE expires_at_ms')) {
           const before = db.rows.length
-          db.rows = db.rows.filter((row) => row.expires_at_ms > values[0])
+          db.rows = db.rows.filter((row) => row.expires_at_ms > values[0] || row.order_id)
           return { meta: { changes: before - db.rows.length } }
         }
         if (sql.includes('WHERE product_id = ? AND customer_id = ?')) {
           const before = db.rows.length
-          db.rows = db.rows.filter((row) => !(row.product_id === values[0] && row.customer_id === values[1]))
+          db.rows = db.rows.filter((row) => !(row.product_id === values[0] && row.customer_id === values[1] && !row.order_id))
           return { meta: { changes: before - db.rows.length } }
         }
         if (sql.trimStart().startsWith('DELETE FROM bag_reservations WHERE product_id = ?')) {
@@ -54,7 +54,7 @@ class MemoryD1 {
           const ipCount = db.rows.filter((row) => row.ip_hash === countIp && row.expires_at_ms > timeIp).length
           if (customerCount >= maxCustomer || ipCount >= maxIp) return null
           const current = db.rows.find((row) => row.product_id === productId)
-          if (current && current.expires_at_ms > replaceBefore) return null
+          if (current && (current.expires_at_ms > replaceBefore || current.order_id)) return null
           const row = { product_id: productId, customer_id: customerId, ip_hash: ipHash, reserved_at_ms: now, expires_at_ms: expiresAt, checkout_grace_extended: 0 }
           db.rows = db.rows.filter((item) => item.product_id !== productId)
           db.rows.push(row)
@@ -139,6 +139,21 @@ test('an expired reservation can be reclaimed by another browser', async () => {
   const reclaimed = await reserveBag(db, { ...limits, productId: 'bag-a', customerId: 'customer-b', ipHash: 'ip-b', now: 1000 + 720 * 60 * 1000 })
   assert.equal(reclaimed.kind, 'reserved')
   assert.equal(reclaimed.reservation.customerId, 'customer-b')
+})
+
+test('expired payment claims stay blocked until the payment lifecycle releases them', async () => {
+  const db = new MemoryD1()
+  db.rows = [{
+    product_id: 'bag-claimed', customer_id: 'customer-a', ip_hash: 'old-hash',
+    reserved_at_ms: 1000, expires_at_ms: 1500, checkout_grace_extended: 0,
+    order_id: 'pending-card', order_payment_method: 'card', order_previous_expires_at_ms: 5000,
+  }]
+  const result = await reserveBag(db, {
+    ...limits,
+    productId: 'bag-claimed', customerId: 'customer-b', ipHash: 'new-hash', now: 2000,
+  })
+  assert.equal(result.kind, 'conflict')
+  assert.equal(db.rows[0].order_id, 'pending-card')
 })
 
 test('release deletes only the owner reservation and is idempotent', async () => {

@@ -1,5 +1,6 @@
 import { handleShippingQuote } from './shipping-quote.mjs'
 import { getPaymentsMode, handleCreateOrder, handlePaymentsMode, ORDER_PATH, PAYMENTS_MODE_PATH } from './orders.mjs'
+import { handleInternalReservationRelease, handleLatePixCheck, runReservationLifecycle } from './lifecycle.mjs'
 import {
   MAX_RESERVATION_PRODUCT_IDS,
   NOT_AVAILABLE_MESSAGE,
@@ -26,6 +27,8 @@ const RESERVATION_STATUS_PATH = `${RESERVATIONS_PATH}/status`
 const RESERVATION_VALIDATE_PATH = `${RESERVATIONS_PATH}/validate`
 const RESERVATION_CHECKOUT_PATH = `${RESERVATIONS_PATH}/checkout`
 const LOCAL_DEV_ORIGIN = 'http://localhost:5173'
+const INTERNAL_RESERVATION_RELEASE_PATH = '/api/internal/reservations/release'
+const LATE_PIX_CHECK_PATH = '/api/internal/reservations/late-pix-check'
 const CUSTOMER_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 
 function isAllowedOrigin(origin, env) {
@@ -216,10 +219,23 @@ export default {
       return new Response(null, { status: 403 })
     }
 
+    if (isReservationPath && env.DB && getPaymentsMode(env) !== 'off') {
+      await runReservationLifecycle(env)
+    }
     if (url.pathname === QUOTE_PATH) return handleShippingQuote(request, env)
     if (isReservationPath) return handleReservationRequest(request, env, origin, url)
     if (url.pathname === PAYMENTS_MODE_PATH) return handlePaymentsMode(request, origin, getPaymentsMode(env))
     if (url.pathname === ORDER_PATH) return handleCreateOrder(request, env, origin, url)
+    if (url.pathname === INTERNAL_RESERVATION_RELEASE_PATH) {
+      return handleInternalReservationRelease(request, env)
+    }
+    if (url.pathname === LATE_PIX_CHECK_PATH) return handleLatePixCheck(request, env)
+
     return new Response('Não encontrado.', { status: 404 })
+  },
+
+  async scheduled(controller, env, ctx) {
+    if (getPaymentsMode(env) === 'off') return
+    ctx.waitUntil(runReservationLifecycle(env, { now: controller.scheduledTime }))
   },
 }
