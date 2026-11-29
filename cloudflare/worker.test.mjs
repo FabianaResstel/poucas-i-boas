@@ -54,3 +54,18 @@ test('allows localhost when the local development var is set', async () => {
   assert.equal(quoteResponse.status, 503)
   assert.equal(quoteResponse.headers.get('Access-Control-Allow-Origin'), localOrigin)
 })
+
+test('Netlify Dev page (localhost:8889) is allowed only when LOCAL_DEV_ORIGIN names it', async () => {
+  const netlifyDevOrigin = 'http://localhost:8889'
+  const devEnv = { LOCAL_DEV_ORIGIN: netlifyDevOrigin }
+  const allowed = await preflight(netlifyDevOrigin, devEnv)
+  assert.equal(allowed.status, 204)
+  assert.equal(allowed.headers.get('Access-Control-Allow-Origin'), netlifyDevOrigin)
+  // The other local page is refused while the var names 8889.
+  assert.equal((await preflight(localOrigin, devEnv)).status, 403)
+  // Unset var: 8889 refused too.
+  assert.equal((await preflight(netlifyDevOrigin)).status, 403)
+  // A value outside the fixed local list never opens CORS.
+  const evil = 'https://evil.example'
+  assert.equal((await preflight(evil, { LOCAL_DEV_ORIGIN: evil })).status, 403)
+})

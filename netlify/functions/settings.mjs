@@ -1,5 +1,5 @@
 import { getDatabase } from '@netlify/database'
-import { getUser } from '@netlify/identity'
+import { dashboardUserGetter } from '../lib/local-admin.mjs'
 import { toSettings, validateSettings } from '../lib/payment-settings.mjs'
 
 const db = getDatabase()
@@ -11,14 +11,14 @@ function json(data, status = 200) {
   })
 }
 
-async function requireAdmin() {
-  const user = await getUser()
+async function requireAdmin(request, context) {
+  const user = await dashboardUserGetter(request, context)()
   if (!user) return json({ error: 'Entre no painel para continuar.' }, 401)
   if (!user.roles?.includes('admin')) return json({ error: 'Você não tem permissão para alterar as configurações.' }, 403)
   return null
 }
 
-export default async function settingsHandler(request) {
+export default async function settingsHandler(request, context) {
   try {
     if (request.method === 'GET') {
       const [row] = await db.sql`SELECT * FROM store_settings WHERE id = 1`
@@ -28,7 +28,7 @@ export default async function settingsHandler(request) {
 
     if (request.method !== 'PUT') return json({ error: 'Método não permitido.' }, 405)
 
-    const accessError = await requireAdmin()
+    const accessError = await requireAdmin(request, context)
     if (accessError) return accessError
 
     let settings

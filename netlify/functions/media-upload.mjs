@@ -1,5 +1,5 @@
 import { getDeployStore, getStore } from '@netlify/blobs'
-import { getUser } from '@netlify/identity'
+import { dashboardUserGetter } from '../lib/local-admin.mjs'
 
 const storeName = 'product-media'
 const maxFileSize = 4 * 1024 * 1024
@@ -27,7 +27,7 @@ export default async function mediaUploadHandler(request, context) {
   if (request.method !== 'POST') return json({ error: 'Método não permitido.' }, 405)
 
   try {
-    const user = await getUser()
+    const user = await dashboardUserGetter(request, context)()
     if (!user) return json({ error: 'Entre no painel para enviar arquivos.' }, 401)
     if (!user.roles?.includes('admin')) return json({ error: 'Você não tem permissão para enviar arquivos.' }, 403)
 

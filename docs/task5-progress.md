@@ -2,7 +2,7 @@
 
 Last updated: 2026-11-29. Full spec: `docs/task5-payments-spec.md`.
 
-## Done (5A–5G, local only, nothing deployed)
+## Done (5A–5H, local only, nothing deployed)
 
 - **5A–5B:** payments spec; Netlify DB orders migration, atomic PB-0001 numbers, `pix_city` / `seller_whatsapp` settings.
 - **5C:** private orders API (Worker secret for internal writes, Netlify Identity admin for dashboard) and guarded mark-sold.
@@ -14,7 +14,7 @@ Last updated: 2026-11-29. Full spec: `docs/task5-payments-spec.md`.
 
 ## Current test result
 
-`npm test` (runs test files one at a time): **121 passed, 0 failed, 0 skipped** (after 5H Part 1).
+`npm test` (runs test files one at a time): **151 passed, 0 failed, 0 skipped** (after 5H Part 2 + local hand-check tools).
 The Netlify DB tests need the local database running: start Netlify Dev first (`netlify dev --port 8889 --offline`), otherwise those tests show as skipped.
 
 ## Migrations applied locally
@@ -23,7 +23,7 @@ The Netlify DB tests need the local database running: start Netlify Dev first (`
 - D1 `--local`: `0001` through `0005`.
 - Nothing applied remotely or in production.
 
-## 5H — dashboard integration (in progress)
+## 5H — dashboard integration: DONE
 
 ### Findings (planning step)
 
@@ -60,7 +60,18 @@ The Netlify DB tests need the local database running: start Netlify Dev first (`
 - Tests added in `netlify/tests/orders-api-5c.test.mjs` (7 new): available-guard rules, late Pix wiring + helper (local Worker only, fails closed), late Pix refused when sold / 503 when Worker down, Pix cancel vs card cancel refused + refused confirmations, fulfillment allowed/refused table, paid-order lookup.
   - Note: Gap 4 is tested through its helper functions, not through a real HTTP call to `products.mjs` (that module connects to the DB on import). Check it by hand in Part 2 with Netlify Dev.
 
-### Part 2 — dashboard UI + React tests: TO DO
+### Part 2 — dashboard UI + React tests: DONE
+
+- `src/data/admin-orders.js` (no React): `allowedActions`, `needsAttention`, `loadOrders`, `confirmPix`, `cancelOrder`, `setFulfillment`, `markProductSold`, `productSavePlan`, cents/address/label formatting. Request functions take `{ fetchImpl }`.
+- `OwnerDashboard.jsx`: orders load together with products/settings (an orders error shows on Pedidos/overview without hiding products). New exported `OrderCard` and `AttentionList`. Confirmar Pix (also "atrasado" for `expirado` Pix) and Cancelar pedido (only `aguardando_pix`) with Portuguese confirm popups; dropdown saves via `fulfillment`, only allowed choices, locked unless `pago`; Marcar vendida → mark-sold; Editar → Vendida → PUT with old status, then mark-sold; "Aguardando Pix" count + "Precisa de atenção" from real `aguardando_pix`; server errors shown in the notice; one request at a time, buttons disabled meanwhile; "exemplo" chip and preview texts removed.
+- Tests: `src/data/admin-orders.test.js` (12, fake fetch) and `src/components/owner-dashboard.test.js` (7, SSR).
+- Hand check of the Pedidos page and Gap 4 on localhost:8889: owner does it herself (steps given in chat 2026-11-29). Local test order PB-0628 (Bolsa Afrodite) created in the localhost DB for it.
+- Local hand-check tools (2026-11-29):
+  - Worker CORS: fixed local list `LOCAL_DEV_ORIGINS` (5173, 8889); `npm run worker:dev` now uses `LOCAL_DEV_ORIGIN:http://localhost:8889`.
+  - Local test admin: `netlify/lib/local-admin.mjs`, used by all 6 admin functions. Fake admin only when `LOCAL_DEV_ADMIN === 'true'` AND `NETLIFY_DEV === 'true'` AND deploy context `dev` AND request host localhost. Set `LOCAL_DEV_ADMIN` only in the PowerShell window (`$env:LOCAL_DEV_ADMIN='true'`), never in a file. Page button + "MODO LOCAL" banner live in `src/components/LocalDevAdmin.jsx`, only behind `import.meta.env.DEV`; checked that `npm run build` contains none of it.
+  - Never use `netlify dev` without `--offline`: it downloads the live site's env var values.
+
+Original plan (kept for reference):
 
 1. New helper `src/data/admin-orders.js` (no React): `allowedActions(order)` (which buttons and which dropdown choices), and `loadOrders`, `confirmPix`, `cancelOrder`, `setFulfillment`, `markProductSold` taking an injectable `fetch`.
 2. `OwnerDashboard.jsx`:
@@ -77,7 +88,6 @@ The Netlify DB tests need the local database running: start Netlify Dev first (`
 
 ## Next
 
-- 5H Part 2 (above).
 - 5I: release readiness and the single Netlify push (order in `CLAUDE.md`).
 
 ## Later
@@ -92,8 +102,9 @@ The Netlify DB tests need the local database running: start Netlify Dev first (`
 - 5I Worker config (checked 2026-11-29): `wrangler.jsonc` has `keep_vars: false` and no `PAYMENTS_MODE`, `MARK_SOLD_MODE` or `NETLIFY_ORDERS_BASE_URL`. Because of `keep_vars: false`, any plain var set only in the Cloudflare dashboard is removed on deploy (secrets stay).
   - `PAYMENTS_MODE` missing → Worker treats it as `off` (`cloudflare/orders.mjs` `getPaymentsMode`): new order/payment routes fail closed. Proposed: add `"PAYMENTS_MODE": "off"` to `vars`; later `test`, then `live` (each switch = Worker deploy only).
   - `MARK_SOLD_MODE` missing → normal (not dry-run). Danger: `dry-run` also marks the Worker as "local", so production order writes would be refused. Never `dry-run` in production.
-  - `MARK_SOLD_MODE=live` checked in code: **"live" is not a named value.** The code only checks `=== 'dry-run'` (`cloudflare/orders.mjs` `isLocalWorkerRuntime`, `sendInternalWrite`). Any other value, including `live`, unset, or a typo, means normal mode. So `live` works, but only because it is "not dry-run". Proposed: leave it unset in production, or add strict validation (`dry-run` | `live`) in 5I.
+  - `MARK_SOLD_MODE=live` checked in code: **"live" is not a named value.** The code only checks `=== 'dry-run'` (`cloudflare/orders.mjs` `isLocalWorkerRuntime`, `sendInternalWrite`). Any other value, including `live`, unset, or a typo, means normal mode. So `live` works, but only because it is "not dry-run". Decision: **leave `MARK_SOLD_MODE` unset in production; it must never be `dry-run`.**
   - `NETLIFY_ORDERS_BASE_URL` missing → falls back to `NETLIFY_BASE_URL` (`https://poucas-i-boas.netlify.app`), which is correct. Proposed: leave it unset in production (only used locally).
+  - Check LOCAL_DEV_ADMIN is NOT set in Netlify before the push.
   - Also check: `LOCAL_DEV_ORIGIN` never set in production; Netlify needs `RESERVATION_WORKER_URL` (https Worker URL) and `WORKER_SHARED_SECRET` (Functions scope).
   - The cron only runs when `PAYMENTS_MODE` is not `off`, so card/Pix holds are only auto-released after switching to `test`/`live`.
 - 5I docs: update `PROJECT_STATUS.md` (still describes the pre-Task 5 preview state) and `.dev.vars.example` (only lists `FRENET_TOKEN`; add `WORKER_SHARED_SECRET`, `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `PAYMENTS_MODE`, `MARK_SOLD_MODE`, `NETLIFY_ORDERS_BASE_URL` with placeholders only, never real values).

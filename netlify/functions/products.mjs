@@ -1,5 +1,5 @@
 import { getDatabase } from '@netlify/database'
-import { getUser } from '@netlify/identity'
+import { dashboardUserGetter } from '../lib/local-admin.mjs'
 import {
   canSetAvailableWithGenericWrite,
   canSetSoldWithGenericWrite,
@@ -53,14 +53,14 @@ function validateProduct(product, { requiresId = true } = {}) {
   return null
 }
 
-async function requireAdmin() {
-  const user = await getUser()
+async function requireAdmin(request, context) {
+  const user = await dashboardUserGetter(request, context)()
   if (!user) return json({ error: 'Entre no painel para continuar.' }, 401)
   if (!user.roles?.includes('admin')) return json({ error: 'Você não tem permissão para alterar as bolsas.' }, 403)
   return null
 }
 
-export default async function productsHandler(request) {
+export default async function productsHandler(request, context) {
   try {
     if (request.method === 'GET') {
       const rows = await db.sql`SELECT * FROM products ORDER BY sort_order, id`
@@ -71,7 +71,7 @@ export default async function productsHandler(request) {
       return json({ error: 'Método não permitido.' }, 405)
     }
 
-    const accessError = await requireAdmin()
+    const accessError = await requireAdmin(request, context)
     if (accessError) return accessError
 
     let product

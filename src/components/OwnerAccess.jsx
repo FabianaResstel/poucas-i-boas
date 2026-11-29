@@ -8,6 +8,7 @@ import {
   onAuthChange,
 } from '@netlify/identity'
 import OwnerDashboard from './OwnerDashboard.jsx'
+import { LocalDevAdminButton } from './LocalDevAdmin.jsx'
 import './owner-dashboard.css'
 
 function isStoreAdmin(user) {
@@ -98,6 +99,10 @@ function OwnerAccess() {
   }
 
   if (status === 'dashboard') return <OwnerDashboard onSignOut={signOut} />
+  // Local hand check only (removed from `npm run build`); no Identity session is created.
+  if (import.meta.env.DEV && status === 'localAdmin') {
+    return <OwnerDashboard localMode onSignOut={() => { setStatus('login'); setPassword('') }} />
+  }
 
   return (
     <main className="owner-page">
@@ -150,6 +155,7 @@ function OwnerAccess() {
             </label>
             {error && <p className="owner-access-error" role="alert">{error}</p>}
             <button className="owner-primary-button" type="submit">Entrar</button>
+            {import.meta.env.DEV && <LocalDevAdminButton onEnter={() => setStatus('localAdmin')} />}
           </form>
         )}
         {status !== 'invite' && status !== 'loading' && (

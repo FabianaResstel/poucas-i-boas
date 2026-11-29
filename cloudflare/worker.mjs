@@ -1,5 +1,5 @@
 import { handleShippingQuote } from './shipping-quote.mjs'
-import { getPaymentsMode, handleCreateOrder, handlePaymentsMode, ORDER_PATH, PAYMENTS_MODE_PATH } from './orders.mjs'
+import { getPaymentsMode, handleCreateOrder, handlePaymentsMode, LOCAL_DEV_ORIGINS, ORDER_PATH, PAYMENTS_MODE_PATH } from './orders.mjs'
 import { handleInternalReservationRelease, handleLatePixCheck, runReservationLifecycle } from './lifecycle.mjs'
 import { handleStripeWebhook } from './stripe-webhook.mjs'
 import { handleCustomerOrderRequest } from './customer-orders.mjs'
@@ -28,7 +28,6 @@ const RESERVATIONS_PATH = '/api/reservations'
 const RESERVATION_STATUS_PATH = `${RESERVATIONS_PATH}/status`
 const RESERVATION_VALIDATE_PATH = `${RESERVATIONS_PATH}/validate`
 const RESERVATION_CHECKOUT_PATH = `${RESERVATIONS_PATH}/checkout`
-const LOCAL_DEV_ORIGIN = 'http://localhost:5173'
 const INTERNAL_RESERVATION_RELEASE_PATH = '/api/internal/reservations/release'
 const LATE_PIX_CHECK_PATH = '/api/internal/reservations/late-pix-check'
 const STRIPE_WEBHOOK_PATH = '/api/stripe/webhook'
@@ -36,7 +35,8 @@ const CUSTOMER_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-
 
 function isAllowedOrigin(origin, env) {
   return origin === STORE_ORIGIN
-    || (env.LOCAL_DEV_ORIGIN === LOCAL_DEV_ORIGIN && origin === LOCAL_DEV_ORIGIN)
+    // Only the one local page named by LOCAL_DEV_ORIGIN, and only if it is in the fixed local list.
+    || (LOCAL_DEV_ORIGINS.includes(env.LOCAL_DEV_ORIGIN) && origin === env.LOCAL_DEV_ORIGIN)
 }
 
 function corsHeaders(origin) {

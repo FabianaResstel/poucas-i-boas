@@ -1,6 +1,126 @@
 import { useEffect, useState } from 'react'
 import { formatPrice } from '../data/products.js'
+import {
+  allowedActions,
+  cancelOrder,
+  confirmPix,
+  formatAddress,
+  formatCents,
+  loadOrders,
+  markProductSold,
+  needsAttention,
+  paymentMethodLabel,
+  paymentStatusLabel,
+  productSavePlan,
+  setFulfillment,
+  shippingLabel,
+} from '../data/admin-orders.js'
+import { LocalDevAdminBanner } from './LocalDevAdmin.jsx'
 import './owner-dashboard.css'
+
+function formatDate(value) {
+  if (!value) return ''
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return ''
+  return date.toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short', timeZone: 'America/Sao_Paulo' })
+}
+
+// One order on the Pedidos page. Exported for the React tests.
+export function OrderCard({ order, busy = false, onConfirmPix, onCancel, onFulfillment }) {
+  const actions = allowedActions(order)
+  const items = Array.isArray(order.items) ? order.items : []
+  const address = formatAddress(order.shippingAddress)
+  const statusClass = `owner-pay-status is-${order.paymentStatus}`
+  return (
+    <article className="owner-panel owner-order" data-order-id={order.id}>
+      <div className="owner-order-heading">
+        <div>
+          <span className="owner-order-number">{order.orderNumber}{order.createdAt && <> · {formatDate(order.createdAt)}</>}</span>
+          <h2>{order.customerName}</h2>
+          <small>Forma de pagamento: {paymentMethodLabel(order.paymentMethod)} · Envio: {shippingLabel(order.shippingOption)}</small>
+        </div>
+        <strong>{formatCents(order.totalCents)}</strong>
+      </div>
+
+      <ul className="owner-order-items">
+        {items.map((item) => (
+          <li className="owner-order-product" key={item.productId}>
+            <span>{item.name}</span><b>{formatCents(item.unitPriceCents)}</b>
+          </li>
+        ))}
+      </ul>
+
+      <dl className="owner-order-totals">
+        <div><dt>Bolsas</dt><dd>{formatCents(order.bagsSubtotalCents)}</dd></div>
+        {order.pixDiscountCents > 0 && <div><dt>Desconto Pix</dt><dd>− {formatCents(order.pixDiscountCents)}</dd></div>}
+        <div><dt>Frete ({shippingLabel(order.shippingOption)})</dt><dd>{formatCents(order.shippingAmountCents)}</dd></div>
+        <div className="is-total"><dt>Total</dt><dd>{formatCents(order.totalCents)}</dd></div>
+      </dl>
+
+      <div className="owner-order-customer">
+        <small>Cliente</small>
+        <span>{order.customerEmail}{order.customerPhone && <> · {order.customerPhone}</>}</span>
+        {address && <span>{address}</span>}
+      </div>
+
+      <div className="owner-order-bottom">
+        <span><small>Pagamento</small><strong className={statusClass}>{paymentStatusLabel(order.paymentStatus)}</strong></span>
+        {(actions.confirmPix || actions.cancel) && (
+          <div className="owner-order-actions">
+            {actions.confirmPix && (
+              <button className="owner-primary-button" type="button" disabled={busy} onClick={() => onConfirmPix?.(order)}>
+                {actions.latePix ? 'Confirmar Pix (atrasado)' : 'Confirmar Pix'}
+              </button>
+            )}
+            {actions.cancel && (
+              <button className="owner-secondary-button" type="button" disabled={busy} onClick={() => onCancel?.(order)}>
+                Cancelar pedido
+              </button>
+            )}
+          </div>
+        )}
+        <label>Status do pedido
+          <select
+            value={order.orderStatus}
+            disabled={busy || !actions.canChangeFulfillment}
+            onChange={(event) => onFulfillment?.(order, event.target.value)}
+          >
+            {actions.fulfillmentChoices.map((choice) => <option key={choice} value={choice}>{choice}</option>)}
+          </select>
+        </label>
+      </div>
+      {!actions.canChangeFulfillment && order.paymentStatus === 'aguardando_cartao' && (
+        <p className="owner-muted-note">Pagamento por cartão em andamento. O status muda sozinho quando o cartão for confirmado ou expirar.</p>
+      )}
+    </article>
+  )
+}
+
+// "Precisa de atenção" on the overview. Exported for the React tests.
+export function AttentionList({ orders, ordersError = '', onOpenOrders }) {
+  const waiting = needsAttention(orders)
+  return (
+    <>
+      {ordersError ? (
+        <div className="owner-task">
+          <span className="owner-task-dot" aria-hidden="true">•</span>
+          <span><strong>Pedidos indisponíveis</strong><small>{ordersError}</small></span>
+        </div>
+      ) : waiting.length ? waiting.map((order) => (
+        <div className="owner-task" key={order.id}>
+          <span className="owner-task-dot" aria-hidden="true">•</span>
+          <span><strong>{order.orderNumber} · Aguardando Pix</strong><small>{order.customerName} · {formatCents(order.totalCents)}. Confira o comprovante e confirme o Pix.</small></span>
+        </div>
+      )) : (
+        <div className="owner-task">
+          <span className="owner-task-dot" aria-hidden="true">•</span>
+          <span><strong>Nenhum pedido para revisar</strong><small>Pedidos Pix aguardando confirmação aparecem aqui.</small></span>
+        </div>
+      )}
+      <button type="button" className="owner-text-button owner-task-link" onClick={onOpenOrders}>Abrir pedidos</button>
+    </>
+  )
+}
 
 const sections = [
   { id: 'overview', label: 'Visão geral', icon: '⌂' },
@@ -64,7 +184,7 @@ async function deleteProductMedia(key, productId) {
   }
 }
 
-function OwnerDashboard({ onSignOut }) {
+function OwnerDashboard({ onSignOut, localMode = false }) {
   const [section, setSection] = useState('overview')
   const [products, setProducts] = useState([])
   const [orders, setOrders] = useState([])
@@ -76,22 +196,37 @@ function OwnerDashboard({ onSignOut }) {
   const [isSavingProduct, setIsSavingProduct] = useState(false)
   const [dataStatus, setDataStatus] = useState('loading')
   const [dataError, setDataError] = useState('')
+  const [ordersError, setOrdersError] = useState('')
+  // Only one order/product request at a time; buttons are disabled while it runs.
+  const [pendingAction, setPendingAction] = useState(null)
+
+  async function fetchProducts() {
+    const response = await fetch('/api/products', { cache: 'no-store' })
+    if (!response.ok) throw new Error('Não foi possível carregar os dados da loja.')
+    return response.json()
+  }
+
+  async function fetchOrdersSafely() {
+    try {
+      const savedOrders = await loadOrders()
+      setOrders(savedOrders)
+      setOrdersError('')
+    } catch (error) {
+      setOrdersError(error.message || 'Não foi possível carregar os pedidos.')
+    }
+  }
 
   async function loadDashboardData() {
     setDataStatus('loading')
     setDataError('')
     try {
-      const [productsResponse, settingsResponse] = await Promise.all([
-        fetch('/api/products'),
+      const [savedProducts, settingsResponse] = await Promise.all([
+        fetchProducts(),
         fetch('/api/settings'),
+        fetchOrdersSafely(),
       ])
-      if (!productsResponse.ok || !settingsResponse.ok) {
-        throw new Error('Não foi possível carregar os dados da loja.')
-      }
-      const [savedProducts, savedSettings] = await Promise.all([
-        productsResponse.json(),
-        settingsResponse.json(),
-      ])
+      if (!settingsResponse.ok) throw new Error('Não foi possível carregar os dados da loja.')
+      const savedSettings = await settingsResponse.json()
       setProducts(savedProducts)
       setSettings(savedSettings)
       setDataStatus('ready')
@@ -101,13 +236,69 @@ function OwnerDashboard({ onSignOut }) {
     }
   }
 
+  // After a Pix confirm/cancel or mark-sold, bag and order statuses both change.
+  async function reloadProductsAndOrders() {
+    try {
+      const [savedProducts] = await Promise.all([fetchProducts(), fetchOrdersSafely()])
+      setProducts(savedProducts)
+    } catch {
+      // The action itself worked; a failed refresh is fixed by reloading the page.
+    }
+  }
+
   useEffect(() => {
     loadDashboardData()
   }, [])
 
   const availableCount = products.filter((product) => product.status === 'available').length
   const soldCount = products.filter((product) => product.status === 'sold').length
-  const pendingCount = orders.filter((order) => order.paymentStatus === 'Aguardando confirmação').length
+  const pendingCount = needsAttention(orders).length
+
+  async function runAction(key, work) {
+    if (pendingAction) return
+    setPendingAction(key)
+    setNotice('')
+    try {
+      await work()
+    } catch (error) {
+      setNotice(error.message || 'Não foi possível concluir a ação. Tente novamente.')
+    } finally {
+      setPendingAction(null)
+    }
+  }
+
+  function handleConfirmPix(order) {
+    const actions = allowedActions(order)
+    const question = actions.latePix
+      ? `O prazo do Pix do pedido ${order.orderNumber} já venceu. Confirmar o pagamento mesmo assim? Só confirme se o Pix de ${formatCents(order.totalCents)} chegou na sua conta.`
+      : `Confirmar que o Pix de ${formatCents(order.totalCents)} do pedido ${order.orderNumber} chegou na sua conta?`
+    if (!window.confirm(question)) return
+    runAction(`order:${order.id}`, async () => {
+      await confirmPix(order.id)
+      await reloadProductsAndOrders()
+      setNotice(`Pix do pedido ${order.orderNumber} confirmado. A bolsa foi marcada como vendida.`)
+    })
+  }
+
+  function handleCancelOrder(order) {
+    if (!window.confirm(`Cancelar o pedido ${order.orderNumber}? A bolsa volta a ficar disponível na loja.`)) return
+    runAction(`order:${order.id}`, async () => {
+      await cancelOrder(order.id)
+      await reloadProductsAndOrders()
+      setNotice(`Pedido ${order.orderNumber} cancelado.`)
+    })
+  }
+
+  function handleFulfillment(order, orderStatus) {
+    if (orderStatus === order.orderStatus) return
+    runAction(`order:${order.id}`, async () => {
+      const result = await setFulfillment(order.id, orderStatus)
+      if (result?.order) {
+        setOrders((current) => current.map((item) => item.id === order.id ? { ...item, ...result.order } : item))
+      }
+      setNotice(`Pedido ${order.orderNumber}: status salvo como "${orderStatus}".`)
+    })
+  }
 
   function openEditor(product) {
     clearPendingFiles()
@@ -163,13 +354,26 @@ function OwnerDashboard({ onSignOut }) {
         imageAlt: editor.name.trim(),
         media: { images: savedImages, video: videoPath },
       }
+      const previousStatus = editor.id
+        ? products.find((item) => item.id === editor.id)?.status ?? 'available'
+        : 'available'
+      const plan = productSavePlan(product, previousStatus)
       const response = await fetch('/api/products', {
         method: editor.id ? 'PUT' : 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(product),
+        body: JSON.stringify(plan.body),
       })
-      const saved = await response.json()
+      const saved = await response.json().catch(() => ({}))
       if (!response.ok) throw new Error(saved.error || 'Não foi possível salvar a bolsa.')
+      let markSoldError = ''
+      if (plan.thenMarkSold) {
+        try {
+          await markProductSold(productId)
+          saved.status = 'sold'
+        } catch (error) {
+          markSoldError = error.message
+        }
+      }
       let cleanupFailed = false
       for (const key of pendingFiles.removedKeys) {
         try {
@@ -182,11 +386,14 @@ function OwnerDashboard({ onSignOut }) {
       setProducts((current) => editor.id
         ? current.map((item) => item.id === saved.id ? saved : item)
         : [saved, ...current])
+      if (plan.thenMarkSold && !markSoldError) await reloadProductsAndOrders()
       clearPendingFiles()
       setEditor(null)
-      setNotice(cleanupFailed
-        ? 'Bolsa salva, mas não foi possível apagar um arquivo removido do armazenamento.'
-        : 'Bolsa salva no banco de dados.')
+      setNotice(markSoldError
+        ? `As informações foram salvas, mas a bolsa não foi marcada como vendida: ${markSoldError}`
+        : cleanupFailed
+          ? 'Bolsa salva, mas não foi possível apagar um arquivo removido do armazenamento.'
+          : 'Bolsa salva no banco de dados.')
       setSection('products')
     } catch (error) {
       setNotice(error.message || 'Não foi possível salvar a bolsa. Tente novamente.')
@@ -195,23 +402,15 @@ function OwnerDashboard({ onSignOut }) {
     }
   }
 
-  async function markSold(product) {
-    const shouldMarkSold = window.confirm(`Marcar ${product.name} como vendida?`)
+  function markSold(product) {
+    const shouldMarkSold = window.confirm(`Marcar ${product.name} como vendida? Se houver um pedido Pix aberto para esta bolsa, ele será confirmado como pago.`)
     if (!shouldMarkSold) return
-    const updated = { ...product, status: 'sold' }
-    try {
-      const response = await fetch('/api/products', {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(updated),
-      })
-      const saved = await response.json()
-      if (!response.ok) throw new Error(saved.error || 'Não foi possível atualizar o status.')
-      setProducts((current) => current.map((item) => item.id === saved.id ? saved : item))
+    runAction(`product:${product.id}`, async () => {
+      await markProductSold(product.id)
+      setProducts((current) => current.map((item) => item.id === product.id ? { ...item, status: 'sold' } : item))
+      await reloadProductsAndOrders()
       setNotice(`${product.name} marcada como vendida.`)
-    } catch (error) {
-      setNotice(error.message || 'Não foi possível atualizar o status. Tente novamente.')
-    }
+    })
   }
 
   async function saveSettings(event) {
@@ -314,6 +513,8 @@ function OwnerDashboard({ onSignOut }) {
           </div>
         </header>
 
+        {import.meta.env.DEV && localMode && <LocalDevAdminBanner />}
+
         <div className="owner-demo-note" role="status">
           <strong>Dados conectados</strong>
           <span>Produtos e configurações são salvos no banco; fotos e vídeos são armazenados no Netlify Blobs.</span>
@@ -381,12 +582,7 @@ function OwnerDashboard({ onSignOut }) {
                   </section>
                   <section className="owner-panel">
                     <div className="owner-panel-heading"><h2>Precisa de atenção</h2></div>
-                    <div className="owner-task">
-                      <span className="owner-task-dot" aria-hidden="true">•</span>
-                      <span><strong>Nenhum pedido para revisar</strong><small>Os pedidos reais aparecerão aqui quando o checkout estiver conectado.</small></span>
-                    </div>
-                    <button type="button" className="owner-text-button owner-task-link" onClick={() => setSection('orders')}>Abrir pedidos</button>
-                    <p className="owner-muted-note">A confirmação real só estará disponível quando o backend estiver conectado.</p>
+                    <AttentionList orders={orders} ordersError={ordersError} onOpenOrders={() => setSection('orders')} />
                   </section>
                 </div>
               </section>
@@ -426,7 +622,7 @@ function OwnerDashboard({ onSignOut }) {
                       <label>Adicionar ou substituir vídeo<input type="file" accept="video/mp4" onChange={setVideo} /></label>
                       {editor.media.video && <div className="owner-video-actions"><p className="owner-file-note">{pendingFiles.video ? 'Novo vídeo selecionado ✓' : 'Vídeo cadastrado ✓'}</p><button type="button" onClick={removeVideo}>Remover vídeo</button></div>}
                     </fieldset>
-                    <button className="owner-primary-button" type="submit" disabled={isSavingProduct}>{isSavingProduct ? 'Enviando e salvando…' : 'Salvar bolsa'}</button>
+                    <button className="owner-primary-button" type="submit" disabled={isSavingProduct || Boolean(pendingAction)}>{isSavingProduct ? 'Enviando e salvando…' : 'Salvar bolsa'}</button>
                   </form>
                 ) : (
                   <section className="owner-panel">
@@ -438,12 +634,12 @@ function OwnerDashboard({ onSignOut }) {
                             <td><span className="owner-table-product"><img src={product.image} alt="" /><strong>{product.name}</strong></span></td>
                             <td className="owner-price-cell">{formatPrice(product.price)}</td>
                             <td><span className={`owner-status ${product.status}`}>{product.status === 'sold' ? 'Vendida' : 'Disponível'}</span></td>
-                            <td><div className="owner-row-actions"><button type="button" className="owner-text-button" onClick={() => openEditor(product)}>Editar</button>{product.status !== 'sold' && <button type="button" className="owner-text-button" onClick={() => markSold(product)}>Marcar vendida</button>}</div></td>
+                            <td><div className="owner-row-actions"><button type="button" className="owner-text-button" onClick={() => openEditor(product)}>Editar</button>{product.status !== 'sold' && <button type="button" className="owner-text-button" disabled={Boolean(pendingAction)} onClick={() => markSold(product)}>{pendingAction === `product:${product.id}` ? 'Salvando…' : 'Marcar vendida'}</button>}</div></td>
                           </tr>
                         ))}</tbody>
                       </table>
                     </div>
-                    <p className="owner-muted-note">{soldCount} bolsa(s) marcada(s) como vendida(s) nesta prévia.</p>
+                    <p className="owner-muted-note">{soldCount} bolsa(s) marcada(s) como vendida(s).</p>
                   </section>
                 )}
               </section>
@@ -452,14 +648,22 @@ function OwnerDashboard({ onSignOut }) {
             {dataStatus === 'ready' && section === 'orders' && (
               <section aria-labelledby="orders-title">
                 <div className="owner-heading-row"><div><p className="owner-eyebrow">Vendas</p><h1 id="orders-title">Pedidos</h1><p className="owner-subtitle">Confira o pagamento e acompanhe a entrega.</p></div></div>
-                {orders.length ? orders.map((order) => (
-                  <article className="owner-panel owner-order" key={order.id}>
-                    <div className="owner-order-heading"><div><span className="owner-order-number">{order.id} <span className="owner-demo-chip">exemplo</span></span><h2>{order.customer}</h2><small>Forma de pagamento: {order.payment} · Envio: {order.shipping}</small></div><strong>{formatPrice(order.total)}</strong></div>
-                    <div className="owner-order-product"><img src={order.productImage} alt="" /><span>{order.product}</span></div>
-                    <div className="owner-order-bottom"><span><small>Pagamento</small><strong>{order.paymentStatus}</strong></span><label>Status do pedido<select value={order.orderStatus} onChange={(event) => setOrders((current) => current.map((item) => item.id === order.id ? { ...item, orderStatus: event.target.value } : item))}><option>Aguardando pagamento</option><option>Em preparação</option><option>Enviado</option><option>Entregue</option><option>Cancelado</option></select></label>
-                    </div>
-                  </article>
-                )) : <div className="owner-panel owner-empty"><h2>Nenhum pedido por enquanto</h2><p>Os novos pedidos aparecerão aqui quando o checkout estiver conectado.</p></div>}
+                {ordersError ? (
+                  <div className="owner-panel owner-empty" role="alert">
+                    <h2>Não foi possível carregar os pedidos</h2>
+                    <p>{ordersError}</p>
+                    <button className="owner-primary-button" type="button" onClick={fetchOrdersSafely}>Tentar novamente</button>
+                  </div>
+                ) : orders.length ? orders.map((order) => (
+                  <OrderCard
+                    key={order.id}
+                    order={order}
+                    busy={Boolean(pendingAction)}
+                    onConfirmPix={handleConfirmPix}
+                    onCancel={handleCancelOrder}
+                    onFulfillment={handleFulfillment}
+                  />
+                )) : <div className="owner-panel owner-empty"><h2>Nenhum pedido por enquanto</h2><p>Os novos pedidos aparecerão aqui.</p></div>}
               </section>
             )}
 

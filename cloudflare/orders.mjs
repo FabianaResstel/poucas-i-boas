@@ -16,7 +16,8 @@ import {
 import { createCustomerAccessToken, hashCustomerAccessToken } from './customer-access.mjs'
 import { buildPixInstructions } from '../src/data/pix.js'
 
-const LOCAL_DEV_ORIGIN = 'http://localhost:5173'
+// Local dev pages allowed to call `wrangler dev` (Vite alone, or Netlify Dev). Never set in production.
+export const LOCAL_DEV_ORIGINS = ['http://localhost:5173', 'http://localhost:8889']
 const ORDER_PATH = '/api/orders'
 const PAYMENTS_MODE_PATH = '/api/payments/mode'
 const CUSTOMER_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
@@ -55,7 +56,7 @@ export function getPaymentsMode(env) {
 }
 
 export function isLocalWorkerRuntime(env) {
-  return env.LOCAL_DEV_ORIGIN === LOCAL_DEV_ORIGIN || env.MARK_SOLD_MODE === 'dry-run'
+  return LOCAL_DEV_ORIGINS.includes(env.LOCAL_DEV_ORIGIN) || env.MARK_SOLD_MODE === 'dry-run'
 }
 
 export function getInternalOrdersEndpoint(env) {

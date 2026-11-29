@@ -1,5 +1,5 @@
 import { getDeployStore, getStore } from '@netlify/blobs'
-import { getUser } from '@netlify/identity'
+import { dashboardUserGetter } from '../lib/local-admin.mjs'
 
 const storeName = 'product-media'
 const allowedFileTypes = new Set([
@@ -27,7 +27,7 @@ function isProductMediaKey(key) {
 export default async function mediaHandler(request, context) {
   if (request.method === 'DELETE') {
     try {
-      const user = await getUser()
+      const user = await dashboardUserGetter(request, context)()
       if (!user) return Response.json({ error: 'Entre no painel para continuar.' }, { status: 401 })
       if (!user.roles?.includes('admin')) {
         return Response.json({ error: 'Você não tem permissão para remover arquivos.' }, { status: 403 })
