@@ -2,6 +2,21 @@
 
 Last updated: 2026-11-29. Full spec: `docs/task5-payments-spec.md`.
 
+## Where we stopped (2026-11-29)
+
+- Hand check on `http://localhost:8889/admin` (local test admin), **passed so far**:
+  - Local login ("Entrar como administradora local (teste)") with the "MODO LOCAL" banner.
+  - Visão geral: "Aguardando Pix" = 1, PB-0628 listed in "Precisa de atenção".
+  - Confirmar Pix on PB-0628: now **Pago / Em preparação**, Bolsa Afrodite marked **sold** (checked in the local DB).
+- **Still to check:**
+  1. PB-0628 dropdown → "Enviado", reload the page, still "Enviado".
+  2. Gap 4: Bolsas → Bolsa Afrodite → Editar → Status "Disponível" → Salvar → expect the "pedido pago" error.
+- How to restart for the hand check (two PowerShell windows):
+  - `$env:LOCAL_DEV_ADMIN='true'; netlify dev --port 8889 --offline`
+  - `npm run worker:dev`
+- Open question (also in "Later"): while a Pix order is waiting, the bag still shows "Disponível" — can a second customer buy it?
+- Nothing committed yet (owner commits in GitHub Desktop).
+
 ## Done (5A–5H, local only, nothing deployed)
 
 - **5A–5B:** payments spec; Netlify DB orders migration, atomic PB-0001 numbers, `pix_city` / `seller_whatsapp` settings.
@@ -92,6 +107,10 @@ Original plan (kept for reference):
 
 ## Later
 
+- **Question (2026-11-29): while a Pix order is waiting, the bag still shows "Disponível" — can a second customer buy it?**
+  - What the code does: the product's DB status stays `available` until the Pix is confirmed (by design). The block for other customers is the Worker's 24h Pix hold in D1, which the shop reads (reservation status).
+  - PB-0628 was created by a local script **without** a Worker hold, so in that test a second customer really could have reserved the bag. That doesn't prove the real flow is safe or unsafe.
+  - To do: with a real local Pix checkout (Worker running), check in a second browser that the bag shows as reserved and cannot be added or bought. Also consider showing "Reservada (Pix)" instead of "Disponível" on the dashboard Bolsas list.
 - Friendly Portuguese error instead of "Failed to fetch" on order pages.
 - Token visible in the address bar.
 - Update the spec docs for 5G and 5H (card orders: no seller cancel; fulfillment rules; product PUT guard).
