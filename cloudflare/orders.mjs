@@ -1,11 +1,17 @@
 import {
   claimReservationsForOrder,
+  extendCardReservationClaim,
   rollbackOrderReservationClaim,
   validateReservationItems,
   validateReservationsForCustomer,
   ReservationError,
 } from './reservations.mjs'
 import { handleShippingQuote } from './shipping-quote.mjs'
+import {
+  assertStripeConfiguration,
+  createStripeCheckoutSession as createStripeSession,
+  expireStripeCheckoutSession,
+} from './stripe.mjs'
 
 const LOCAL_DEV_ORIGIN = 'http://localhost:5173'
 const ORDER_PATH = '/api/orders'
@@ -14,6 +20,8 @@ const CUSTOMER_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-
 const MAX_ORDER_BODY_BYTES = 32 * 1024
 const PIX_PAYMENT_WINDOW_MS = 2 * 60 * 60 * 1000
 const PIX_RESERVATION_HOLD_MS = 24 * 60 * 60 * 1000
+const CARD_SESSION_TTL_SECONDS = 120 * 60
+const CARD_RESERVATION_GRACE_MS = 5 * 60 * 1000
 
 export class OrderError extends Error {
   constructor(status, message) {
@@ -74,29 +82,38 @@ export async function sendInternalWrite(env, payload, {
   if (writeType === 'mark-sold' && env.MARK_SOLD_MODE === 'dry-run') {
     return { dryRun: true, status: 200, data: { dryRun: true } }
   }
+  return requestInternalOrders(env, { method: 'POST', payload, fetchImpl })
+}
+
+export async function requestInternalOrders(env, {
+  method = 'POST',
+  payload,
+  orderId,
+  fetchImpl = fetch,
+} = {}) {
   if (!env.WORKER_SHARED_SECRET) throw new OrderError(503, 'A autenticação interna não está configurada.')
   const endpoint = getInternalOrdersEndpoint(env)
+  if (method === 'GET') {
+    if (typeof orderId !== 'string' || !orderId) throw new OrderError(400, 'Pedido inválido.')
+    endpoint.searchParams.set('orderId', orderId)
+  }
   let response
   try {
     response = await fetchImpl(endpoint, {
-      method: 'POST',
+      method,
       headers: {
-        'Content-Type': 'application/json',
+        ...(payload ? { 'Content-Type': 'application/json' } : {}),
         'X-Worker-Secret': env.WORKER_SHARED_SECRET,
       },
-      body: JSON.stringify(payload),
+      ...(payload ? { body: JSON.stringify(payload) } : {}),
       signal: AbortSignal.timeout(8000),
     })
   } catch {
-    throw new OrderError(503, 'Não foi possível salvar o pedido agora.')
+    throw new OrderError(503, 'Não foi possível sincronizar o pedido agora.')
   }
-  if (!response.ok) throw new OrderError(503, 'Não foi possível salvar o pedido agora.')
-  let data
-  try {
-    data = await response.json()
-  } catch {
-    throw new OrderError(503, 'Não foi possível salvar o pedido agora.')
-  }
+  if (!response.ok) throw new OrderError(503, 'Não foi possível sincronizar o pedido agora.')
+  const data = await response.json().catch(() => null)
+  if (!data) throw new OrderError(503, 'Não foi possível sincronizar o pedido agora.')
   return { status: response.status, data }
 }
 
@@ -210,7 +227,7 @@ async function getServerShippingQuote({ body, items, customerId, env, origin, ur
   }
 }
 
-function buildOrder({ body, products, items, shipping, paymentMethod, orderId, now }) {
+function buildOrder({ body, products, items, shipping, paymentMethod, orderId, now, cardExpiresAtSeconds }) {
   const productsById = new Map(products.map((product) => [String(product.id), product]))
   const orderItems = items.map(({ productId }) => {
     const product = productsById.get(productId)
@@ -230,7 +247,10 @@ function buildOrder({ body, products, items, shipping, paymentMethod, orderId, n
   const totalCents = bagsSubtotalCents - pixDiscountCents + shipping.amountCents
   if (!Number.isSafeInteger(totalCents) || totalCents < 0) throw new OrderError(422, 'Não foi possível calcular o valor do pedido.')
 
-  const reservationExpiresAt = new Date(now + PIX_RESERVATION_HOLD_MS).toISOString()
+  const cardExpiresAtMs = Number.isSafeInteger(cardExpiresAtSeconds) ? cardExpiresAtSeconds * 1000 : null
+  const reservationExpiresAt = new Date(paymentMethod === 'card'
+    ? cardExpiresAtMs + CARD_RESERVATION_GRACE_MS
+    : now + PIX_RESERVATION_HOLD_MS).toISOString()
   return {
     id: orderId,
     customerName: body.customerName.trim(),
@@ -246,16 +266,96 @@ function buildOrder({ body, products, items, shipping, paymentMethod, orderId, n
     pixDiscountCents,
     totalCents,
     paymentMethod,
-    paymentStatus: 'aguardando_pix',
+    paymentStatus: paymentMethod === 'pix' ? 'aguardando_pix' : 'aguardando_cartao',
     orderStatus: 'Aguardando pagamento',
     items: orderItems,
-    paymentExpiresAt: new Date(now + PIX_PAYMENT_WINDOW_MS).toISOString(),
+    paymentExpiresAt: new Date(paymentMethod === 'card' ? cardExpiresAtMs : now + PIX_PAYMENT_WINDOW_MS).toISOString(),
     reservationExpiresAt,
   }
 }
 
-export async function createStripeCheckoutSession() {
-  throw new OrderError(501, 'O checkout com cartão será conectado na sub-tarefa 5F.')
+export async function createStripeCheckoutSession({ order, env, origin, expiresAtSeconds, fetchImpl = fetch }) {
+  return createStripeSession({ order, env, origin, expiresAtSeconds, fetchImpl })
+}
+
+async function createCardOrder({ order, items, customerId, env, origin, now, fetchImpl, createCardSession }) {
+  const paymentExpiresAt = new Date(order.paymentExpiresAt).getTime()
+  const reservationExpiresAt = paymentExpiresAt + CARD_RESERVATION_GRACE_MS
+  const claim = await claimReservationsForOrder(env.DB, {
+    productIds: items.map((item) => item.productId),
+    customerId,
+    orderId: order.id,
+    paymentMethod: 'card',
+    now,
+    expiresAt: reservationExpiresAt,
+  })
+  if (!claim.claimed) throw new OrderError(409, 'Uma ou mais bolsas não estão reservadas por este navegador.')
+
+  let storedOrder = false
+  let session = null
+  try {
+    const stored = await sendInternalWrite(env, { action: 'create', order }, { fetchImpl })
+    if (!stored.data?.order?.id) throw new OrderError(503, 'Não foi possível salvar o pedido agora.')
+    storedOrder = true
+
+    const result = await requestInternalOrders(env, { method: 'GET', orderId: order.id, fetchImpl })
+    const savedOrder = result.data?.order
+    if (!savedOrder || savedOrder.id !== order.id || savedOrder.paymentMethod !== 'card'
+      || savedOrder.paymentStatus !== 'aguardando_cartao') {
+      throw new OrderError(409, 'O pedido não está disponível para checkout com cartão.')
+    }
+    const expiresAtSeconds = Math.floor(paymentExpiresAt / 1000)
+    session = await createCardSession({ order: savedOrder, env, origin, expiresAtSeconds, fetchImpl })
+    if (!Number.isSafeInteger(session?.expires_at) || session.expires_at !== expiresAtSeconds) {
+      throw new OrderError(503, 'O provedor não confirmou a validade do checkout.')
+    }
+
+    const actualReservationExpiry = session.expires_at * 1000 + CARD_RESERVATION_GRACE_MS
+    await extendCardReservationClaim(env.DB, { orderId: order.id, expiresAt: actualReservationExpiry })
+    const paymentExpiry = new Date(session.expires_at * 1000).toISOString()
+    const updated = await requestInternalOrders(env, {
+      method: 'PATCH',
+      payload: {
+        action: 'checkout_session',
+        orderId: order.id,
+        stripeSessionId: session.id,
+        paymentExpiresAt: paymentExpiry,
+        reservationExpiresAt: new Date(actualReservationExpiry).toISOString(),
+      },
+      fetchImpl,
+    })
+    if (updated.data?.order?.id !== order.id) throw new OrderError(503, 'Não foi possível salvar a sessão do cartão.')
+    return json({
+      orderId: order.id,
+      orderNumber: savedOrder.orderNumber,
+      paymentMethod: 'card',
+      paymentStatus: 'aguardando_cartao',
+      checkoutUrl: session.url,
+      paymentExpiresAt: paymentExpiry,
+      reservationExpiresAt: new Date(actualReservationExpiry).toISOString(),
+    }, stored.status === 201 ? 201 : 200, origin)
+  } catch (error) {
+    if (session?.id) {
+      try {
+        await expireStripeCheckoutSession({ sessionId: session.id, env, fetchImpl })
+      } catch {
+        // Keep the pending claim until expiry reconciliation if Stripe is unreachable.
+      }
+    }
+    if (storedOrder) {
+      try {
+        await requestInternalOrders(env, {
+          method: 'PATCH',
+          payload: { action: 'cancel', orderId: order.id },
+          fetchImpl,
+        })
+      } catch {
+        // The idempotent card status is reconciled by the expiry hook.
+      }
+    }
+    if (!claim.alreadyClaimed) await rollbackOrderReservationClaim(env.DB, order.id, customerId)
+    throw error
+  }
 }
 
 export async function handleCreateOrder(request, env, origin, url, {
@@ -285,13 +385,17 @@ export async function handleCreateOrder(request, env, origin, url, {
     const items = parseQuoteItems(body.items)
     const paymentMethod = body.paymentMethod
     if (!['pix', 'card'].includes(paymentMethod)) throw new OrderError(400, 'Escolha uma forma de pagamento válida.')
+    if (paymentMethod === 'card') assertStripeConfiguration(env)
     const orderId = validateOrderId(body.orderId)
 
     const products = await validateRequest(items, customerId, env, fetchImpl, now)
     const shipping = await quoteShipping({ body, items, customerId, env, origin, url, fetchImpl })
-    const order = buildOrder({ body, products, items, shipping, paymentMethod, orderId, now })
+    const cardExpiresAtSeconds = paymentMethod === 'card' ? Math.floor(now / 1000) + CARD_SESSION_TTL_SECONDS : null
+    const order = buildOrder({ body, products, items, shipping, paymentMethod, orderId, now, cardExpiresAtSeconds })
 
-    if (paymentMethod === 'card') return await createCardSession({ order, env, origin })
+    if (paymentMethod === 'card') {
+      return await createCardOrder({ order, items, customerId, env, origin, now, fetchImpl, createCardSession })
+    }
 
     const claim = await claimReservationsForOrder(env.DB, {
       productIds: items.map((item) => item.productId),

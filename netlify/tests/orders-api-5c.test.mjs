@@ -207,6 +207,55 @@ test('Worker cancellation and expiry repeat safely without returning customer fi
   }
 })
 
+test('internal Stripe read is private, saves the session id idempotently, and paid webhook wins over cancel', async (t) => {
+  const pool = await localPool(t)
+  if (!pool) return
+  const orderId = crypto.randomUUID()
+  const productIds = [crypto.randomUUID()]
+  try {
+    await addProducts(pool, productIds)
+    const api = createOrdersApi({ pool, workerSecret })
+    const order = makeOrder({ id: orderId, productIds, method: 'card' })
+    assert.equal((await api.internal(request('/api/internal/orders', 'POST', { action: 'create', order }))).status, 201)
+
+    const read = await api.internal(request(`/api/internal/orders?orderId=${orderId}`, 'GET'))
+    const saved = (await responseBody(read)).order
+    assert.equal(read.status, 200)
+    assert.equal(saved.paymentMethod, 'card')
+    assert.equal(saved.totalCents, order.totalCents)
+    assert.equal(saved.items[0].unitPriceCents, order.items[0].unitPriceCents)
+    assert.equal(saved.customerEmail, customerData.customerEmail)
+    assert.equal('customerName' in saved, false)
+    assert.equal('customerPhone' in saved, false)
+    assert.equal('shippingAddress' in saved, false)
+
+    const session = {
+      action: 'checkout_session',
+      orderId,
+      stripeSessionId: 'cs_test_local_mock',
+      paymentExpiresAt: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
+      reservationExpiresAt: new Date(Date.now() + 65 * 60 * 1000).toISOString(),
+    }
+    const firstSave = await api.internal(request('/api/internal/orders', 'PATCH', session))
+    const repeatedSave = await api.internal(request('/api/internal/orders', 'PATCH', session))
+    assert.equal(firstSave.status, 200)
+    assert.equal((await responseBody(firstSave)).idempotent, false)
+    assert.equal((await responseBody(repeatedSave)).idempotent, true)
+
+    const cancelled = await api.internal(request('/api/internal/orders', 'PATCH', { action: 'cancel', orderId }))
+    assert.equal((await responseBody(cancelled)).reservationAction.type, 'keep')
+    const paid = await api.internal(request('/api/internal/orders', 'PATCH', { action: 'mark_paid', orderId }))
+    assert.equal(paid.status, 200)
+    const paidBody = await responseBody(paid)
+    assert.equal(paidBody.order.paymentStatus, 'pago')
+    assert.equal(paidBody.order.orderStatus, 'Em preparação')
+    const { rows } = await pool.query('SELECT status FROM products WHERE id = $1', [productIds[0]])
+    assert.equal(rows[0].status, 'sold')
+  } finally {
+    await cleanup(pool, [orderId], productIds)
+  }
+})
+
 test('mark sold confirms an open Pix order and requests idempotent reservation release', async (t) => {
   const pool = await localPool(t)
   if (!pool) return

@@ -1,6 +1,7 @@
 import { handleShippingQuote } from './shipping-quote.mjs'
 import { getPaymentsMode, handleCreateOrder, handlePaymentsMode, ORDER_PATH, PAYMENTS_MODE_PATH } from './orders.mjs'
 import { handleInternalReservationRelease, handleLatePixCheck, runReservationLifecycle } from './lifecycle.mjs'
+import { handleStripeWebhook } from './stripe-webhook.mjs'
 import {
   MAX_RESERVATION_PRODUCT_IDS,
   NOT_AVAILABLE_MESSAGE,
@@ -29,6 +30,7 @@ const RESERVATION_CHECKOUT_PATH = `${RESERVATIONS_PATH}/checkout`
 const LOCAL_DEV_ORIGIN = 'http://localhost:5173'
 const INTERNAL_RESERVATION_RELEASE_PATH = '/api/internal/reservations/release'
 const LATE_PIX_CHECK_PATH = '/api/internal/reservations/late-pix-check'
+const STRIPE_WEBHOOK_PATH = '/api/stripe/webhook'
 const CUSTOMER_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 
 function isAllowedOrigin(origin, env) {
@@ -230,6 +232,7 @@ export default {
       return handleInternalReservationRelease(request, env)
     }
     if (url.pathname === LATE_PIX_CHECK_PATH) return handleLatePixCheck(request, env)
+    if (url.pathname === STRIPE_WEBHOOK_PATH) return handleStripeWebhook(request, env)
 
     return new Response('Não encontrado.', { status: 404 })
   },

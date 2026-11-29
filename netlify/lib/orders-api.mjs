@@ -93,6 +93,21 @@ function orderSummary(row) {
   }
 }
 
+function internalStripeOrder(row) {
+  return {
+    ...orderSummary(row),
+    paymentMethod: row.payment_method,
+    customerEmail: row.customer_email,
+    totalCents: Number(row.total_cents),
+    shippingOption: row.shipping_option,
+    shippingAmountCents: Number(row.shipping_amount_cents),
+    items: row.items,
+    stripeSessionId: row.stripe_session_id,
+    paymentExpiresAt: row.payment_expires_at,
+    reservationExpiresAt: row.reservation_expires_at,
+  }
+}
+
 function adminOrder(row) {
   return {
     ...orderSummary(row),
@@ -143,12 +158,20 @@ async function lockOrder(client, id) {
   return rows[0] ?? null
 }
 
-function transitionPayment(row, nextStatus, { cancelOrder = false, prepare = false, allowLatePix = false } = {}) {
+function transitionPayment(row, nextStatus, {
+  cancelOrder = false,
+  prepare = false,
+  allowLatePix = false,
+  allowStripePaid = false,
+} = {}) {
   if (!paymentStatuses.has(nextStatus)) return { error: 'Status de pagamento inválido.' }
   if (row.payment_status === nextStatus) return { row, changed: false }
   if (['cancelado', 'expirado'].includes(row.payment_status)
     && ['cancelado', 'expirado'].includes(nextStatus)) return { row, changed: false }
   if (allowLatePix && row.payment_status === 'expirado' && row.payment_method === 'pix' && nextStatus === 'pago') {
+    return { nextStatus, orderStatus: prepare ? 'Em preparação' : row.order_status, changed: true }
+  }
+  if (allowStripePaid && row.payment_status === 'cancelado' && row.payment_method === 'card' && nextStatus === 'pago') {
     return { nextStatus, orderStatus: prepare ? 'Em preparação' : row.order_status, changed: true }
   }
   if (!pendingStatuses.includes(row.payment_status)) return { error: 'O pedido não permite essa alteração.' }
@@ -220,6 +243,31 @@ async function createInternalOrder(pool, order) {
 
 async function mutateInternalOrder(pool, body) {
   if (!body || !isSafeId(body.orderId)) return fixedError(400, 'Pedido inválido.')
+  if (body.action === 'checkout_session') {
+    if (typeof body.stripeSessionId !== 'string' || !body.stripeSessionId.startsWith('cs_')
+      || typeof body.paymentExpiresAt !== 'string' || !Number.isFinite(Date.parse(body.paymentExpiresAt))
+      || typeof body.reservationExpiresAt !== 'string' || !Number.isFinite(Date.parse(body.reservationExpiresAt))) {
+      return fixedError(400, 'Sessão de cartão inválida.')
+    }
+    return withTransaction(pool, async (client) => {
+      const row = await lockOrder(client, body.orderId)
+      if (!row) return fixedError(404, 'Pedido não encontrado.')
+      if (row.payment_method !== 'card' || row.payment_status !== 'aguardando_cartao') {
+        return fixedError(409, 'O pedido não está aguardando cartão.')
+      }
+      if (row.stripe_session_id && row.stripe_session_id !== body.stripeSessionId) {
+        return fixedError(409, 'O pedido já possui uma sessão de cartão.')
+      }
+      const { rows } = await client.query(`
+        UPDATE orders SET stripe_session_id = $2,
+          payment_expires_at = $3::timestamptz,
+          reservation_expires_at = $4::timestamptz,
+          updated_at = NOW()
+        WHERE id = $1 RETURNING *
+      `, [body.orderId, body.stripeSessionId, body.paymentExpiresAt, body.reservationExpiresAt])
+      return json({ order: orderSummary(rows[0]), idempotent: Boolean(row.stripe_session_id) })
+    })
+  }
   const actions = {
     mark_paid: { status: 'pago', prepare: true },
     cancel: { status: 'cancelado', cancelOrder: true },
@@ -241,9 +289,17 @@ async function mutateInternalOrder(pool, body) {
         reservationAction: reservationRelease((row.items ?? []).map((item) => item.productId), row.id),
       })
     }
+    if (body.action === 'expire' && row.payment_method === 'card' && row.payment_status === 'cancelado') {
+      return json({
+        order: orderSummary(row),
+        idempotent: true,
+        reservationAction: { type: 'keep', orderId: row.id, productIds: (row.items ?? []).map((item) => item.productId) },
+      })
+    }
     const result = await updatePayment(client, row, requestedStatus, {
       cancelOrder: action?.cancelOrder ?? requestedStatus === 'cancelado',
       prepare: action?.prepare ?? requestedStatus === 'pago',
+      allowStripePaid: body.action === 'mark_paid',
     })
     if (result.error) return fixedError(409, result.error)
     const summary = orderSummary(result.row)
@@ -258,6 +314,8 @@ async function mutateInternalOrder(pool, body) {
       idempotent: !result.changed,
       reservationAction: body.action === 'cancel'
         ? { type: 'keep', orderId: body.orderId, productIds: summary.itemProductIds }
+        : body.action === 'expire' && result.row.payment_method === 'card' && result.row.payment_status === 'cancelado'
+          ? { type: 'keep', orderId: body.orderId, productIds: summary.itemProductIds }
       : requestedStatus === 'pago' || requestedStatus === 'expirado' || requestedStatus === 'cancelado'
           ? reservationRelease(summary.itemProductIds, body.orderId)
           : null,
@@ -440,6 +498,15 @@ export function createOrdersApi({ pool, getUser, workerSecret, checkLatePixAvail
   return {
     async internal(request) {
       if (!hasValidWorkerSecret(request, workerSecret)) return fixedError(401, 'Não autorizado.')
+      if (request.method === 'GET') {
+        const orderId = new URL(request.url).searchParams.get('orderId')
+        if (!isSafeId(orderId)) return fixedError(400, 'Pedido inválido.')
+        return guarded(async () => {
+          const { rows } = await pool.query('SELECT * FROM orders WHERE id = $1', [orderId])
+          if (!rows[0]) return fixedError(404, 'Pedido não encontrado.')
+          return json({ order: internalStripeOrder(rows[0]) })
+        })
+      }
       if (!['POST', 'PATCH'].includes(request.method)) return fixedError(405, 'Método não permitido.')
       return guarded(async () => {
         const body = await readJson(request)

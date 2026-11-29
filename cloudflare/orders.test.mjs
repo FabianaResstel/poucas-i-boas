@@ -117,13 +117,14 @@ function reservation(productId, owner = customerId, expiry = now + 60_000) {
   }
 }
 
-function makeEnv({ mode = 'test', db = new MemoryOrderD1(), orderUrl = 'http://localhost:8888' } = {}) {
+function makeEnv({ mode = 'test', db = new MemoryOrderD1(), orderUrl = 'http://localhost:8888', stripeKey = 'sk_test_mock' } = {}) {
   return {
     DB: db,
     PAYMENTS_MODE: mode,
     NETLIFY_BASE_URL: 'https://poucas-i-boas.netlify.app',
     NETLIFY_ORDERS_BASE_URL: orderUrl,
     WORKER_SHARED_SECRET: 'local-test-only-secret',
+    STRIPE_SECRET_KEY: stripeKey,
     FRENET_TOKEN: 'frenet-local-token',
     LOCAL_DEV_ORIGIN: 'http://localhost:5173',
     MARK_SOLD_MODE: 'dry-run',
@@ -153,7 +154,17 @@ function orderRequest({
   })
 }
 
-function makeFetch({ catalog = products, onInternalWrite, onFrenetRequest, shippingPrice = '23.40' } = {}) {
+function makeFetch({
+  catalog = products,
+  onInternalWrite,
+  onInternalRead,
+  onInternalUpdate,
+  onFrenetRequest,
+  onStripeRequest,
+  storedOrderOverride,
+  shippingPrice = '23.40',
+} = {}) {
+  let storedOrder
   return async (input, options = {}) => {
     const url = new URL(String(input))
     if (url.pathname === '/api/products') return Response.json(catalog)
@@ -167,8 +178,45 @@ function makeFetch({ catalog = products, onInternalWrite, onFrenetRequest, shipp
       ] })
     }
     if (url.hostname === 'localhost' && url.port === '8888' && url.pathname === '/api/internal/orders') {
-      onInternalWrite?.(JSON.parse(options.body), options)
-      return Response.json({ order: { id: JSON.parse(options.body).order.id, orderNumber: 'PB-0001' } }, { status: 201 })
+      if (options.method === 'POST') {
+        const payload = JSON.parse(options.body)
+        storedOrder = payload.order
+        onInternalWrite?.(payload, options)
+        return Response.json({ order: { id: storedOrder.id, orderNumber: 'PB-0001' } }, { status: 201 })
+      }
+      if (options.method === 'GET') {
+        const savedOrder = {
+          ...storedOrder,
+          id: storedOrder.id,
+          orderNumber: 'PB-0001',
+          customerEmail: storedOrder.customerEmail,
+          totalCents: storedOrder.totalCents,
+          paymentMethod: storedOrder.paymentMethod,
+          paymentStatus: storedOrder.paymentStatus,
+          stripeSessionId: null,
+          ...storedOrderOverride,
+        }
+        onInternalRead?.(url, savedOrder, options)
+        return Response.json({ order: savedOrder })
+      }
+      if (options.method === 'PATCH') {
+        const payload = JSON.parse(options.body)
+        onInternalUpdate?.(payload, options)
+        return Response.json({ order: { id: payload.orderId ?? storedOrder?.id, paymentStatus: payload.action === 'mark_paid' ? 'pago' : storedOrder?.paymentStatus } })
+      }
+    }
+    if (url.hostname === 'api.stripe.com' && url.pathname === '/v1/checkout/sessions' && options.method === 'POST') {
+      const form = new URLSearchParams(options.body)
+      onStripeRequest?.(form, options)
+      return Response.json({
+        id: 'cs_test_mock',
+        url: 'https://checkout.stripe.com/c/pay/cs_test_mock',
+        expires_at: Number(form.get('expires_at')),
+      })
+    }
+    if (url.hostname === 'api.stripe.com' && url.pathname.endsWith('/expire')) {
+      onStripeRequest?.(new URLSearchParams(options.body ?? ''), options)
+      return Response.json({ id: 'cs_test_mock', status: 'expired' })
     }
     throw new Error('Unexpected upstream request')
   }
@@ -305,15 +353,61 @@ test('MARK_SOLD_MODE dry-run never sends a write to a live endpoint', async () =
   assert.equal(fetchCount, 0)
 })
 
-test('card session creation remains an explicit 5F hook and creates no reservation claim', async () => {
+test('card checkout uses stored centavo amounts and saves a 2-hour card-only session', async () => {
   const db = new MemoryOrderD1()
   db.rows = [reservation('bag-a'), reservation('bag-b')]
+  let savedOrder
+  let stripeForm
+  let sessionUpdate
   const response = await handleCreateOrder(orderRequest({ method: 'card' }), makeEnv({ db }), undefined,
     new URL('https://worker.example/api/orders'), {
       now,
-      fetchImpl: makeFetch(),
+      fetchImpl: makeFetch({
+        storedOrderOverride: {
+          items: [
+            { productId: 'bag-a', name: 'DB Bolsa A', image: '/db-a.jpg', unitPriceCents: 11111 },
+            { productId: 'bag-b', name: 'DB Bolsa B', image: '/db-b.jpg', unitPriceCents: 20010 },
+          ],
+          totalCents: 33461,
+        },
+        onInternalRead: (_url, order) => { savedOrder = order },
+        onStripeRequest: (form) => { stripeForm = form },
+        onInternalUpdate: (payload) => { sessionUpdate = payload },
+      }),
     })
-  assert.equal(response.status, 501)
+  const result = await response.json()
+  assert.equal(response.status, 201)
+  assert.equal(savedOrder.paymentStatus, 'aguardando_cartao')
+  assert.equal(stripeForm.get('mode'), 'payment')
+  assert.equal(stripeForm.get('payment_method_types[0]'), 'card')
+  assert.equal(stripeForm.get('client_reference_id'), savedOrder.id)
+  assert.equal(stripeForm.get('metadata[order_id]'), savedOrder.id)
+  assert.equal(stripeForm.get('metadata[order_number]'), 'PB-0001')
+  assert.equal(stripeForm.get('line_items[0][price_data][currency]'), 'brl')
+  assert.equal(stripeForm.get('line_items[0][price_data][unit_amount]'), '11111')
+  assert.equal(stripeForm.get('line_items[1][price_data][unit_amount]'), '20010')
+  assert.equal(stripeForm.get('line_items[2][price_data][unit_amount]'), '2340')
+  assert.equal(stripeForm.get('line_items[0][price_data][product_data][name]'), 'DB Bolsa A')
+  assert.equal(stripeForm.get('customer_email'), customerInfo.customerEmail)
+  assert.equal([...stripeForm.keys()].some((key) => key.startsWith('metadata') && /email|phone|street/i.test(key)), false)
+  assert.equal(Number(stripeForm.get('expires_at')), Math.floor(now / 1000) + 2 * 60 * 60)
+  assert.equal(sessionUpdate.action, 'checkout_session')
+  assert.equal(sessionUpdate.stripeSessionId, 'cs_test_mock')
+  assert.equal(result.checkoutUrl, 'https://checkout.stripe.com/c/pay/cs_test_mock')
+  assert.equal(db.rows.every((row) => row.order_id === savedOrder.id && row.order_payment_method === 'card'), true)
+  assert.equal(db.rows.every((row) => row.expires_at_ms === now + 2 * 60 * 60 * 1000 + 5 * 60 * 1000), true)
+})
+
+test('PAYMENTS_MODE=test refuses a live Stripe key before claiming bags or making requests', async () => {
+  const db = new MemoryOrderD1()
+  db.rows = [reservation('bag-a'), reservation('bag-b')]
+  let fetchCount = 0
+  const response = await handleCreateOrder(orderRequest({ method: 'card' }), makeEnv({ db, stripeKey: 'sk_live_not-a-real-key' }), undefined,
+    new URL('https://worker.example/api/orders'), {
+      now,
+      fetchImpl: async () => { fetchCount += 1; throw new Error('network must not be called') },
+    })
+  assert.equal(response.status, 503)
+  assert.equal(fetchCount, 0)
   assert.equal(db.rows.every((row) => row.order_id === null), true)
-  assert.match((await response.json()).error, /5F/)
 })

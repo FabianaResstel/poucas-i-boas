@@ -70,7 +70,15 @@ test('Netlify orders migration allocates unique sequential identity numbers on l
   const pool = new pg.Pool({ connectionString })
   const ids = [crypto.randomUUID(), crypto.randomUUID()]
   let previousSettings
+  let connected = false
   try {
+    try {
+      await pool.query('SELECT 1')
+      connected = true
+    } catch {
+      t.skip('The localhost database is not running.')
+      return
+    }
     const { rows: settingsRows } = await pool.query(
       'SELECT pix_city, seller_whatsapp FROM store_settings WHERE id = 1',
     )
@@ -134,15 +142,17 @@ test('Netlify orders migration allocates unique sequential identity numbers on l
         'Aguardando pagamento', '[]')
     `, [crypto.randomUUID()]))
   } finally {
-    await pool.query('DELETE FROM orders WHERE id = ANY($1::text[])', [ids])
-    const { rows: settingsRows } = await pool.query(
-      'SELECT id FROM store_settings WHERE id = 1',
-    )
-    if (settingsRows.length && previousSettings) {
-      await pool.query(
-        'UPDATE store_settings SET pix_city = $1, seller_whatsapp = $2 WHERE id = 1',
-        [previousSettings.pix_city, previousSettings.seller_whatsapp],
+    if (connected) {
+      await pool.query('DELETE FROM orders WHERE id = ANY($1::text[])', [ids])
+      const { rows: settingsRows } = await pool.query(
+        'SELECT id FROM store_settings WHERE id = 1',
       )
+      if (settingsRows.length && previousSettings) {
+        await pool.query(
+          'UPDATE store_settings SET pix_city = $1, seller_whatsapp = $2 WHERE id = 1',
+          [previousSettings.pix_city, previousSettings.seller_whatsapp],
+        )
+      }
     }
     await pool.end()
   }

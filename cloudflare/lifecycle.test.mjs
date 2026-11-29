@@ -177,7 +177,11 @@ test('expired card claim is held when Stripe state is uncertain and released onl
   const db = new LifecycleD1()
   db.rows = [claimed('bag-card', 'card-order', 'card', now - 1)]
   const calls = []
-  await runReservationLifecycle(env(db), { now, fetchImpl: internalOrderFetch(calls) })
+  await runReservationLifecycle(env(db), {
+    now,
+    fetchImpl: internalOrderFetch(calls),
+    reconcileCardOrder: async () => 'unknown',
+  })
   assert.equal(db.rows.length, 1)
   assert.equal(calls.length, 0)
   const result = await runReservationLifecycle(env(db), {

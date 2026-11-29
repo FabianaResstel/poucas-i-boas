@@ -5,6 +5,7 @@ import {
   restoreOrderReservations,
 } from './reservations.mjs'
 import { getInternalOrdersEndpoint, getPaymentsMode, OrderError } from './orders.mjs'
+import { reconcileCardOrderWithStripe } from './stripe-webhook.mjs'
 
 const LATE_PIX_CLAIM_MS = 5 * 60 * 1000
 const CARD_EXPIRY_GRACE_MS = 5 * 60 * 1000
@@ -53,7 +54,7 @@ async function syncOrderPayment(env, orderId, action, fetchImpl) {
 export async function runReservationLifecycle(env, {
   now = Date.now(),
   fetchImpl = fetch,
-  reconcileCardOrder = async () => 'unknown',
+  reconcileCardOrder = reconcileCardOrderWithStripe,
 } = {}) {
   if (!env.DB || getPaymentsMode(env) === 'off') {
     return { skipped: true, expiredPix: 0, reconciledCard: 0 }
@@ -97,6 +98,9 @@ export async function runReservationLifecycle(env, {
       } catch {
         // Do not release until Stripe confirms expiry and Netlify sync succeeds.
       }
+    } else if (state === 'canceled') {
+      await restoreOrderReservations(env.DB, group.orderId, group.productIds)
+      reconciledCard += 1
     }
     // 5F supplies the Stripe lookup. Unknown/in-flight states keep the claim.
   }
