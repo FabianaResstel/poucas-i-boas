@@ -2,3 +2,7 @@
 /checkout/success  /index.html  200
 /checkout/cancel  /index.html  200
 /pedido/*  /index.html  200
+/politica-de-envio  /index.html  200
+/trocas-e-devolucoes  /index.html  200
+/termos-e-condicoes  /index.html  200
+/politica-de-privacidade  /index.html  200

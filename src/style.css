@@ -1158,63 +1158,270 @@ a {
   }
 }
 
+/* Site footer: purple panel, 4 columns on desktop, stacked on mobile. */
 .site-footer {
-  display: flex;
-  justify-content: center;
-  gap: 10px;
-  flex-wrap: wrap;
   margin-top: 22px;
+  padding: 48px 48px 22px;
+  color: #fff;
+  background: var(--purple);
+  border: 5px solid #fff;
+  border-radius: 28px;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.25);
 }
 
-.site-footer a,
-.whatsapp-link {
-  padding: 10px 18px;
-  border-radius: 20px;
-  font-weight: 700;
+.footer-columns {
+  display: grid;
+  grid-template-columns: minmax(0, 1.4fr) repeat(3, minmax(0, 1fr));
+  gap: 36px;
+  align-items: start;
+}
+
+.footer-title {
+  margin: 0 0 20px;
+  padding-bottom: 10px;
+  position: relative;
+  font-size: 1.05rem;
+  font-weight: 800;
+  letter-spacing: 0.01em;
+}
+
+/* Small accent line under each title. */
+.footer-title::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  width: 36px;
+  height: 3px;
+  background: var(--pink);
+  border-radius: 2px;
+}
+
+.footer-tagline {
+  max-width: 28ch;
+  margin: 0 0 20px;
+  color: var(--lilac);
+  font-size: 0.92rem;
+  line-height: 1.55;
+}
+
+.footer-contact,
+.footer-links,
+.footer-payments {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.footer-contact li {
+  margin-bottom: 12px;
+  font-size: 0.92rem;
+  line-height: 1.4;
+}
+
+.footer-contact a {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.footer-contact svg {
+  flex: none;
+  color: var(--lilac);
+}
+
+.site-footer a {
+  color: #fff;
   text-decoration: none;
 }
 
-.site-footer .instagram-link {
+.site-footer a:hover,
+.site-footer a:focus-visible {
+  text-decoration: underline;
+}
+
+.site-footer a:focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: 3px;
+  border-radius: 4px;
+}
+
+.footer-links li {
+  margin-bottom: 12px;
+  font-size: 0.92rem;
+}
+
+.site-footer .footer-follow {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 18px;
+  padding: 9px 18px;
+  font-size: 0.9rem;
+  white-space: nowrap;
+  color: var(--purple);
+  background: #fff;
+  border: 2px solid #fff;
+  border-radius: 999px;
+  font-weight: 700;
+}
+
+.site-footer .footer-follow:hover,
+.site-footer .footer-follow:focus-visible {
+  color: #fff;
+  background: transparent;
+  text-decoration: none;
+}
+
+.footer-payments {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(110px, 1fr));
+  gap: 10px;
+}
+
+.payment-card {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 48px;
+  padding: 8px 12px;
+  color: var(--purple);
+  background: #fff;
+  border-radius: 12px;
+  font-size: 0.85rem;
+  font-weight: 700;
+  line-height: 1.2;
+}
+
+.payment-card svg {
+  flex: none;
+  color: var(--pink);
+}
+
+/* Keep the logo's own square shape: fixed equal size, never stretched. */
+.payment-card .payment-logo {
+  flex: none;
+  display: block;
+  width: 22px;
+  height: 22px;
+  object-fit: contain;
+}
+
+.footer-social {
+  display: flex;
+  gap: 12px;
+}
+
+.site-footer .footer-icon-button {
+  display: inline-flex;
+  width: 46px;
+  height: 46px;
+  align-items: center;
+  justify-content: center;
+  color: #fff;
+  border: 2px solid #fff;
+  border-radius: 50%;
+  transition: background-color 0.15s, color 0.15s;
+}
+
+.site-footer .footer-icon-button:hover,
+.site-footer .footer-icon-button:focus-visible {
+  color: var(--purple);
+  background: #fff;
+}
+
+.footer-bottom {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 6px 24px;
+  margin-top: 28px;
+  padding-top: 16px;
+  border-top: 1px solid rgba(230, 218, 245, 0.35);
+  color: var(--lilac);
+  font-size: 0.82rem;
+}
+
+.footer-bottom p {
+  margin: 0;
+}
+
+.footer-bottom a {
+  font-weight: 700;
+}
+
+@media (max-width: 1100px) {
+  .footer-columns {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 640px) {
+  .site-footer {
+    padding: 28px 20px 18px;
+    border-radius: 22px;
+  }
+
+  .footer-columns {
+    grid-template-columns: 1fr;
+    gap: 26px;
+  }
+
+  .footer-bottom {
+    flex-direction: column;
+    text-align: center;
+  }
+}
+
+/* Policy pages (Política de envio, Trocas, Termos, Privacidade). */
+.policy-page {
+  max-width: 760px;
+  margin: 0 auto;
+  padding: 8px 4px 8px;
+  line-height: 1.65;
+}
+
+.policy-page h1 {
+  margin: 0 0 20px;
+  color: var(--purple);
+  font-size: clamp(1.6rem, 4vw, 2.2rem);
+}
+
+.policy-section h2 {
+  margin: 24px 0 8px;
+  color: var(--purple);
+  font-size: 1.15rem;
+}
+
+.policy-section p {
+  margin: 0 0 10px;
+}
+
+.policy-note {
+  margin-top: 24px;
+  color: #5c4673;
+  font-size: 0.92rem;
+}
+
+.policy-section ul {
+  margin: 0 0 10px;
+  padding-left: 22px;
+}
+
+.policy-back {
+  margin-top: 24px;
+  padding: 10px 20px;
   color: #fff;
   background: var(--purple);
+  border: 0;
+  border-radius: 999px;
+  font-weight: 700;
+  cursor: pointer;
 }
 
-.site-footer .instagram-link:hover,
-.site-footer .instagram-link:focus-visible {
-  color: var(--purple);
-  background: #fff;
-}
-
-.whatsapp-link {
-  color: #fff;
-  background: #25a244;
-}
-
-.site-footer .whatsapp-link:hover,
-.site-footer .whatsapp-link:focus-visible {
-  color: #218c3d;
-  background: #fff;
-}
-
-.site-footer .portfolio-credit {
-  flex-basis: 100%;
-  margin: 2px 0 0;
-  padding: 0;
-  color: #755c8c;
-  font-size: 0.82rem;
-  font-weight: 400;
-  text-align: center;
-}
-
-.site-footer .portfolio-credit a {
-  padding: 0;
-  color: var(--purple);
-  font-weight: 600;
-}
-
-.site-footer .portfolio-credit a:hover,
-.site-footer .portfolio-credit a:focus-visible {
-  text-decoration: underline;
+.policy-back:hover,
+.policy-back:focus-visible {
+  background: #3f1a66;
 }
 
 .about-page {

@@ -37,9 +37,18 @@ Last updated: 2026-11-30. Full spec: `docs/task5-payments-spec.md`.
 - **5G:** checkout with Cartão/Pix only, contact and address fields, Pix page (BR Code with own CRC16, QR, WhatsApp), card success/cancel pages, customer access token (hash only, Bearer, safe fields, no-referrer), idempotent card cancel that never cancels a paid session.
   - Fixes after review: order link uses `#pedido=` (not `access_token=`); `_redirects` routes for `/checkout/success`, `/checkout/cancel`, `/pedido/*`; status endpoint returns Pix instructions while waiting for Pix; BR Code reference `PB0001` (screen shows `PB-0001`); popup text "Cartão ou Pix"; React page tests.
 
+## Site footer + policy pages (2026-11-30, front end only): DONE
+
+- New footer `src/components/SiteFooter.jsx`, minimalist (4 columns: brand + WhatsApp/e-mail icons, Institucional, Formas de pagamento, Redes sociais + "Siga no Instagram"; bottom bar with the only address on the page: "Jardim Camburi, Vitória/ES – CEP 29090-030"). No CPF/CNPJ, no street name, no horário.
+- 4 policy pages via `src/components/PolicyPage.jsx`: `/politica-de-envio`, `/trocas-e-devolucoes` (trocas por defeito, 7 dias com fotos, controle de qualidade, "Cuidados", CDC line; no "arrependimento"), `/termos-e-condicoes`, `/politica-de-privacidade`. Routes in `App.jsx` (no router package), 4 lines added to `public/_redirects`.
+- All store data and texts in `src/content/storeInfo.js`. `cardEnabled: false` shows only Pix.
+- Checked: free PAC rule matches the checkout (Worker `applyFreePacPromotion`: bags >= `freePacItems`, default 2). That number is editable in the admin; if she changes it, also change the Política de envio text.
+- Tests: `src/components/footer-pages.test.js` (10).
+- Note: running `npm test` while Netlify Dev is open can make the browser page go blank (Vite cache "504 Outdated Optimize Dep"). Restart Netlify Dev to fix it.
+
 ## Current test result
 
-`npm test` (runs test files one at a time): **153 passed, 0 failed, 0 skipped** (after 5H Part 2, local hand-check tools and the `getPixSettings` fix).
+`npm test` (runs test files one at a time): **163 passed, 0 failed, 0 skipped** (153 + 10 footer/policy tests).
 The Netlify DB tests need the local database running: start Netlify Dev first (`netlify dev --port 8889 --offline`), otherwise those tests show as skipped.
 
 ## Migrations applied locally
@@ -125,6 +134,9 @@ Original plan (kept for reference):
 - Friendly Portuguese error instead of "Failed to fetch" on order pages.
 - Token visible in the address bar.
 - Update the spec docs for 5G and 5H (card orders: no seller cancel; fulfillment rules; product PUT guard).
+- 5I footer checklist:
+  - Footer: replace all [PREENCHER] placeholders before push (all in `src/content/storeInfo.js`; none left on 2026-11-30, check again before push).
+  - Footer: set cardEnabled true only after Stripe is live.
 - 5I hand checks:
   - Scan a test Pix QR with a bank app (name, city, amount).
   - Open a `/pedido` link on a phone.

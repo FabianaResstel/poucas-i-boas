@@ -7,6 +7,9 @@ import AboutPage from './components/AboutPage.jsx'
 import CheckoutPage from './components/CheckoutPage.jsx'
 import { CustomerOrderPage, PaymentCancelPage, PaymentSuccessPage } from './components/CustomerOrderPages.jsx'
 import OwnerAccess from './components/OwnerAccess.jsx'
+import SiteFooter from './components/SiteFooter.jsx'
+import PolicyPage from './components/PolicyPage.jsx'
+import { findPolicyByPath } from './content/storeInfo.js'
 import { products as staticProducts } from './data/products.js'
 import { productMedia } from './data/productMedia.js'
 import { addUniqueBagToCart, countUniqueBags } from './data/cart.js'
@@ -59,6 +62,7 @@ function App() {
   const hasIdentityCallback = /(?:invite_token|access_token|confirmation_token|recovery_token|email_change_token)=/.test(window.location.hash)
   const [activePage, setActivePage] = useState('shop')
   const [customerRoute, setCustomerRoute] = useState(() => getCustomerRoute())
+  const [policyPage, setPolicyPage] = useState(() => findPolicyByPath(window.location.pathname))
   const [products, setProducts] = useState(() => staticProducts.map((product) => ({
     ...product,
     media: productMedia[product.id] ?? { images: [], video: null },
@@ -78,7 +82,10 @@ function App() {
   const cartCount = countUniqueBags(cartItems)
 
   useEffect(() => {
-    const handlePopState = () => setCustomerRoute(getCustomerRoute())
+    const handlePopState = () => {
+      setCustomerRoute(getCustomerRoute())
+      setPolicyPage(findPolicyByPath(window.location.pathname))
+    }
     window.addEventListener('popstate', handlePopState)
     return () => window.removeEventListener('popstate', handlePopState)
   }, [])
@@ -228,14 +235,16 @@ function App() {
         description: 'Revise seu pedido e veja as opções de pagamento da Poucas boas bolsas.',
       },
     }
-    const { title, description } = pageMetadata[activePage] ?? pageMetadata.shop
+    const { title, description } = policyPage
+      ? { title: `${policyPage.title} | Poucas boas bolsas`, description: policyPage.description }
+      : pageMetadata[activePage] ?? pageMetadata.shop
     document.title = title
 
     document.querySelector('meta[name="description"]')?.setAttribute(
       'content',
       description,
     )
-  }, [activePage, isOwnerRoute, hasIdentityCallback])
+  }, [activePage, policyPage, isOwnerRoute, hasIdentityCallback])
 
   async function addToCart(product) {
     const currentProduct = products.find((item) => item.id === product.id)
@@ -356,6 +365,22 @@ function App() {
     if (next === '/') setActivePage('shop')
   }
 
+  function openPolicyPage(policy) {
+    window.history.pushState({}, '', policy.path)
+    setCustomerRoute(null)
+    setPolicyPage(policy)
+    window.scrollTo(0, 0)
+  }
+
+  // Header/footer navigation: leaving a policy page also puts the URL back to "/".
+  function navigateTo(page) {
+    if (policyPage) {
+      window.history.pushState({}, '', '/')
+      setPolicyPage(null)
+    }
+    setActivePage(page)
+  }
+
   if (isOwnerRoute || hasIdentityCallback) return <OwnerAccess />
 
   return (
@@ -366,13 +391,15 @@ function App() {
             cartCount={cartCount}
             onOpenCart={() => setCartOpen(true)}
             activePage={activePage}
-            onNavigate={setActivePage}
+            onNavigate={navigateTo}
           />
           <p className="shipping-promo-banner">
             Na compra de {storeSettings.freePacItems} ou mais bolsas, o frete PAC é grátis. 10% de desconto no PIX.
           </p>
           <main>
-            {activePage === 'about' ? (
+            {policyPage ? (
+              <PolicyPage policy={policyPage} onShop={() => navigateTo('shop')} />
+            ) : activePage === 'about' ? (
               <AboutPage onShopClick={() => setActivePage('shop')} />
             ) : customerRoute?.type === 'success' ? (
               <PaymentSuccessPage orderId={customerRoute.orderId} onShop={() => leaveCustomerRoute('/')} />
@@ -411,35 +438,13 @@ function App() {
           </main>
         </div>
 
-        <footer className="site-footer" aria-label="Redes sociais">
-          <a
-            className="instagram-link"
-            href="https://instagram.com/poucasiboasbolsas"
-            target="_blank"
-            rel="noreferrer"
-          >
-            Instagram @poucasiboasbolsas
-          </a>
-          <a
-            className="whatsapp-link"
-            href="https://wa.me/5527995055326"
-            target="_blank"
-            rel="noopener noreferrer"
-            aria-label="Fale com a Poucas boas bolsas pelo WhatsApp"
-          >
-            WhatsApp
-          </a>
-          <p className="portfolio-credit">
-            Site desenvolvido por{' '}
-            <a
-              href="https://fabianaresstel-portfolio.netlify.app"
-              target="_blank"
-              rel="noopener noreferrer"
-            >
-              Fabiana Resstel
-            </a>
-          </p>
-        </footer>
+        <SiteFooter
+          onOpenPolicy={openPolicyPage}
+          onOpenAbout={() => {
+            navigateTo('about')
+            window.scrollTo(0, 0)
+          }}
+        />
       </div>
       {selectedProduct && (
         <ProductDetailsDialog
