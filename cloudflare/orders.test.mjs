@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import worker from './worker.mjs'
-import { getPaymentsMode, handleCreateOrder, sendInternalWrite } from './orders.mjs'
+import { getPaymentsMode, getPixSettings, handleCreateOrder, sendInternalWrite } from './orders.mjs'
 
 const customerId = '11111111-1111-4111-8111-111111111111'
 const customerInfo = {
@@ -420,4 +420,30 @@ test('PAYMENTS_MODE=test refuses a live Stripe key before claiming bags or makin
   assert.equal(response.status, 503)
   assert.equal(fetchCount, 0)
   assert.equal(db.rows.every((row) => row.order_id === null), true)
+})
+
+test('Pix settings are read from NETLIFY_ORDERS_BASE_URL when it is set', async () => {
+  const requested = []
+  const fetchImpl = async (url) => {
+    requested.push(String(url))
+    return Response.json(settings)
+  }
+  const pix = await getPixSettings({
+    NETLIFY_BASE_URL: 'https://poucas-i-boas.netlify.app',
+    NETLIFY_ORDERS_BASE_URL: 'http://localhost:8889',
+  }, fetchImpl)
+  assert.deepEqual(requested, ['http://localhost:8889/api/settings'])
+  assert.equal(pix.key, settings.pixKey)
+  assert.equal(pix.city, settings.pixCity)
+})
+
+test('Pix settings fall back to NETLIFY_BASE_URL when NETLIFY_ORDERS_BASE_URL is not set (production)', async () => {
+  const requested = []
+  const fetchImpl = async (url) => {
+    requested.push(String(url))
+    return Response.json(settings)
+  }
+  const pix = await getPixSettings({ NETLIFY_BASE_URL: 'https://poucas-i-boas.netlify.app' }, fetchImpl)
+  assert.deepEqual(requested, ['https://poucas-i-boas.netlify.app/api/settings'])
+  assert.equal(pix.key, settings.pixKey)
 })

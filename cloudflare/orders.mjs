@@ -281,7 +281,7 @@ function buildOrder({ body, products, items, shipping, paymentMethod, orderId, n
 export async function getPixSettings(env, fetchImpl) {
   let baseUrl
   try {
-    baseUrl = new URL(env.NETLIFY_BASE_URL)
+    baseUrl = new URL(env.NETLIFY_ORDERS_BASE_URL ?? env.NETLIFY_BASE_URL)
   } catch {
     throw new OrderError(503, 'As instruções do Pix não estão disponíveis agora.')
   }

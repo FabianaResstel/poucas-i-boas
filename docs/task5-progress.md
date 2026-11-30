@@ -1,21 +1,31 @@
 # Task 5 progress
 
-Last updated: 2026-11-29. Full spec: `docs/task5-payments-spec.md`.
+Last updated: 2026-11-30. Full spec: `docs/task5-payments-spec.md`.
 
-## Where we stopped (2026-11-29)
+## Where we stopped (2026-11-30)
 
-- Hand check on `http://localhost:8889/admin` (local test admin), **passed so far**:
-  - Local login ("Entrar como administradora local (teste)") with the "MODO LOCAL" banner.
-  - Visão geral: "Aguardando Pix" = 1, PB-0628 listed in "Precisa de atenção".
-  - Confirmar Pix on PB-0628: now **Pago / Em preparação**, Bolsa Afrodite marked **sold** (checked in the local DB).
-- **Still to check:**
-  1. PB-0628 dropdown → "Enviado", reload the page, still "Enviado".
-  2. Gap 4: Bolsas → Bolsa Afrodite → Editar → Status "Disponível" → Salvar → expect the "pedido pago" error.
-- How to restart for the hand check (two PowerShell windows):
+- Hand check on `http://localhost:8889` (local test admin): **DONE, PASSED**.
+- Next: owner commits in GitHub Desktop, then 5I (release readiness, order in `CLAUDE.md`).
+- How to restart for a local hand check (two PowerShell windows):
   - `$env:LOCAL_DEV_ADMIN='true'; netlify dev --port 8889 --offline`
   - `npm run worker:dev`
-- Open question (also in "Later"): while a Pix order is waiting, the bag still shows "Disponível" — can a second customer buy it?
-- Nothing committed yet (owner commits in GitHub Desktop).
+
+## Hand check results (2026-11-29 / 2026-11-30): PASSED
+
+- Local login ("Entrar como administradora local (teste)") with the "MODO LOCAL" banner.
+- Visão geral: "Aguardando Pix" = 1, PB-0628 listed in "Precisa de atenção".
+- Confirmar Pix on PB-0628: **Pago / Em preparação**, Bolsa Afrodite marked **sold** (checked in the local DB).
+- PB-0628 dropdown → "Enviado" survives a page reload.
+- Gap 4: Bolsa Afrodite → Editar → "Disponível" → Salvar is blocked with the "pedido pago" message.
+- Two-browser test (real local Pix checkout, Worker running):
+  - Customer A got the Pix QR: **PB-0775, Aguardando Pix**.
+  - Customer B sees Bolsa Anfitrite as **"Reservada"** and cannot add it to the cart.
+  - Admin shows "Aguardando Pix" = 1.
+  - This answers the open question: during a waiting Pix order, a second customer cannot buy the bag (Worker 24h Pix hold, one hold per bag).
+- Fix found during the test: the local Worker read the Pix settings from the live site (live settings don't have the new Pix fields yet), so "Gerar Pix" failed with "As instruções do Pix não estão disponíveis agora."
+  - `getPixSettings` (`cloudflare/orders.mjs:284`) now reads `NETLIFY_ORDERS_BASE_URL` first, then `NETLIFY_BASE_URL` (same as orders, `orders.mjs:63`). Production is unchanged because `NETLIFY_ORDERS_BASE_URL` is only set in `.dev.vars`.
+  - 2 tests added in `cloudflare/orders.test.mjs` (variable set / not set).
+  - Note: `NETLIFY_BASE_URL` must stay https (`cloudflare/worker.mjs:88`), so don't override it with `http://localhost:8889` on the command line; that breaks the availability checks.
 
 ## Done (5A–5H, local only, nothing deployed)
 
@@ -29,7 +39,7 @@ Last updated: 2026-11-29. Full spec: `docs/task5-payments-spec.md`.
 
 ## Current test result
 
-`npm test` (runs test files one at a time): **151 passed, 0 failed, 0 skipped** (after 5H Part 2 + local hand-check tools).
+`npm test` (runs test files one at a time): **153 passed, 0 failed, 0 skipped** (after 5H Part 2, local hand-check tools and the `getPixSettings` fix).
 The Netlify DB tests need the local database running: start Netlify Dev first (`netlify dev --port 8889 --offline`), otherwise those tests show as skipped.
 
 ## Migrations applied locally
@@ -107,10 +117,11 @@ Original plan (kept for reference):
 
 ## Later
 
-- **Question (2026-11-29): while a Pix order is waiting, the bag still shows "Disponível" — can a second customer buy it?**
-  - What the code does: the product's DB status stays `available` until the Pix is confirmed (by design). The block for other customers is the Worker's 24h Pix hold in D1, which the shop reads (reservation status).
-  - PB-0628 was created by a local script **without** a Worker hold, so in that test a second customer really could have reserved the bag. That doesn't prove the real flow is safe or unsafe.
-  - To do: with a real local Pix checkout (Worker running), check in a second browser that the bag shows as reserved and cannot be added or bought. Also consider showing "Reservada (Pix)" instead of "Disponível" on the dashboard Bolsas list.
+- **Answered (2026-11-30): while a Pix order is waiting, can a second customer buy the bag?** No. Checked with a real local Pix checkout in two browsers (see "Hand check results"). The product's DB status stays `available` until the Pix is confirmed (by design); the Worker's 24h Pix hold blocks other customers.
+- Admin bag form: the "pedido pago" error shows at the top of the page, easy to miss after clicking Salvar at the bottom.
+- Dashboard Bolsas list: show "Reservada (Pix)" for bags in an "Aguardando Pix" order (simple fix; today it shows "Disponível").
+- Safer fix: a second lock on the Netlify side, refusing a new order if another open order already has the same bag.
+- Shop: keep showing the last known cart while the Worker can't be reached (today the cart looks empty after a reload; the hold itself is kept).
 - Friendly Portuguese error instead of "Failed to fetch" on order pages.
 - Token visible in the address bar.
 - Update the spec docs for 5G and 5H (card orders: no seller cancel; fulfillment rules; product PUT guard).
@@ -124,6 +135,8 @@ Original plan (kept for reference):
   - `MARK_SOLD_MODE=live` checked in code: **"live" is not a named value.** The code only checks `=== 'dry-run'` (`cloudflare/orders.mjs` `isLocalWorkerRuntime`, `sendInternalWrite`). Any other value, including `live`, unset, or a typo, means normal mode. So `live` works, but only because it is "not dry-run". Decision: **leave `MARK_SOLD_MODE` unset in production; it must never be `dry-run`.**
   - `NETLIFY_ORDERS_BASE_URL` missing → falls back to `NETLIFY_BASE_URL` (`https://poucas-i-boas.netlify.app`), which is correct. Proposed: leave it unset in production (only used locally).
   - Check LOCAL_DEV_ADMIN is NOT set in Netlify before the push.
+  - Check `NETLIFY_ORDERS_BASE_URL` is NOT set in the Cloudflare dashboard for production.
+  - After the push: fill in the real Pix key, recipient, city and WhatsApp in the live Configurações before Pix works.
   - Also check: `LOCAL_DEV_ORIGIN` never set in production; Netlify needs `RESERVATION_WORKER_URL` (https Worker URL) and `WORKER_SHARED_SECRET` (Functions scope).
   - The cron only runs when `PAYMENTS_MODE` is not `off`, so card/Pix holds are only auto-released after switching to `test`/`live`.
 - 5I docs: update `PROJECT_STATUS.md` (still describes the pre-Task 5 preview state) and `.dev.vars.example` (only lists `FRENET_TOKEN`; add `WORKER_SHARED_SECRET`, `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `PAYMENTS_MODE`, `MARK_SOLD_MODE`, `NETLIFY_ORDERS_BASE_URL` with placeholders only, never real values).
