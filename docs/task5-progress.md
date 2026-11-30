@@ -1,5 +1,7 @@
 # Task 5 progress
 
+> **5I is on hold until 5J (Mercado Pago, card up to 3x sem juros) passes its local hand check. See docs/task5j-mercadopago-plan.md.**
+
 Last updated: 2026-11-30. Full spec: `docs/task5-payments-spec.md`.
 
 ## Where we stopped (2026-11-30)
