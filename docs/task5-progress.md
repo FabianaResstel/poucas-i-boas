@@ -50,12 +50,14 @@ Last updated: 2026-11-30. Full spec: `docs/task5-payments-spec.md`.
 
 ## Current test result
 
-`npm test` (runs test files one at a time): **163 passed, 0 failed, 0 skipped** (153 + 10 footer/policy tests).
+`npm test` (runs test files one at a time), 2026-12-01 after 5K-1b + 5K-2: **179 tests**. With Netlify Dev: 179 passed, 0 failed, 0 skipped. Without Netlify Dev: 163 passed, 16 skipped (the DB tests), 0 failed.
+(Before: 163 → 165 after 5K-1 → 179.)
 The Netlify DB tests need the local database running: start Netlify Dev first (`netlify dev --port 8889 --offline`), otherwise those tests show as skipped.
 
 ## Migrations applied locally
 
-- Netlify DB (localhost): `20261112095000_create_products_and_store_settings`, `20261129090000_create_orders_and_payment_settings`, `20261129190000_add_customer_order_access_token_hash`.
+- Netlify DB (localhost): `20261112095000_create_products_and_store_settings`, `20261129090000_create_orders_and_payment_settings`, `20261129190000_add_customer_order_access_token_hash`, `20261201090000_add_card_link_payment` (5K-1).
+- **`20261201090000_add_card_link_payment` is applied ONLY to the local database on this computer.** On another computer, run `netlify database migrations apply` once before testing.
 - D1 `--local`: `0001` through `0005`.
 - Nothing applied remotely or in production.
 
@@ -154,3 +156,37 @@ Original plan (kept for reference):
   - Also check: `LOCAL_DEV_ORIGIN` never set in production; Netlify needs `RESERVATION_WORKER_URL` (https Worker URL) and `WORKER_SHARED_SECRET` (Functions scope).
   - The cron only runs when `PAYMENTS_MODE` is not `off`, so card/Pix holds are only auto-released after switching to `test`/`live`.
 - 5I docs: update `PROJECT_STATUS.md` (still describes the pre-Task 5 preview state) and `.dev.vars.example` (only lists `FRENET_TOKEN`; add `WORKER_SHARED_SECRET`, `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `PAYMENTS_MODE`, `MARK_SOLD_MODE`, `NETLIFY_ORDERS_BASE_URL` with placeholders only, never real values).
+
+## 5K — manual card link ("Cartão em até 3x sem juros")
+
+Plan: `docs/task5k-manual-card-link-plan.md`.
+
+### 5K-1 — Netlify DB migration (2026-12-01): DONE
+
+- New migration `20261201090000_add_card_link_payment`: `payment_method` allows `card_link`; `payment_status` allows `aguardando_link_cartao`; new `store_settings.card_link_min_cents` (BIGINT, default 0, refuses negatives).
+- Applied **only to the local database** on this computer. On another computer, run `netlify database migrations apply` once before testing.
+- Tests: 165 (163 + migration tests).
+- Note: the 5K-1 Netlify **server code** (orders API, admin action, settings) was not in the 5K-1 commit. It was done in session 2 (below, "5K-1b").
+
+### 5K-1b + 5K-2 — Netlify server code + Worker (2026-12-01, session 2): DONE
+
+Netlify server (5K-1b, the missing 5K-1 part):
+- `netlify/lib/orders-api.mjs`: accepts `card_link` orders with status `aguardando_link_cartao` (explicit status per method: `pix` / `card` / `card_link`; a Pix discount on a non-Pix order is still refused). `aguardando_link_cartao` counts as "waiting" (pending list, transitions, cancel, expire, mark-sold).
+- Seller confirm: new shared action `confirm_payment` for Pix **and** card link (late confirm after 24h too: bag must still be free; 409 if sold, 503 if the Worker is down). `confirm_pix` still works (same code) because the current dashboard uses it; session 3 switches the screen to `confirm_payment`.
+- Late card-link message has no Pix wording: "Bolsa não está mais disponível – devolva o pagamento ao cliente".
+- Cancel: works for `card_link` like Pix (a paid order cannot be cancelled). Mark-sold on a bag with an open `card_link` order confirms that order. Open Stripe card orders are still refused.
+- `netlify/lib/payment-settings.mjs` + `netlify/functions/settings.mjs`: `cardLinkMinCents` (number, centavos) in `GET /api/settings`; admin save accepts it (whole number >= 0). It is **optional on save**: a save without it keeps the stored value (the current Configurações screen doesn't send it yet; session 3 adds the field).
+- `netlify/functions/admin-orders.mjs`: comment only.
+
+Worker (5K-2):
+- `cloudflare/orders.mjs`: accepts `pix` and `card_link`. **Stripe `card` is refused** (`STRIPE_CARD_ENABLED = false`; the Stripe code stays, its tests still run with the switch on).
+- `card_link`: total = bags + shipping (no Pix discount), status `aguardando_link_cartao`, 24h payment window, 24h bag hold. The D1 hold is stored as `pix` ("manual 24h hold", code comment), so the cron/lazy expiry works the same and Stripe is never asked.
+- Own `card_link` reply: **never a `pix` field**; it has `cardLink: { whatsappUrl }` ("Não recebeu o link?" button → store WhatsApp with the ready message).
+- Store settings for the card link need only the store WhatsApp (no Pix key). WhatsApp missing → card refused (503 "O cartão em até 3x não está disponível agora. Você pode pagar com Pix."). Minimum: total below `cardLinkMinCents` → 409 "O cartão em até 3x está disponível a partir de R$ X."; setting missing/unreadable → card refused, Pix still works.
+- `cloudflare/customer-orders.mjs`: status endpoint adds `cardLink: { whatsappUrl }` only while the order is `aguardando_link_cartao` (`null` if the WhatsApp is missing). Never Pix data.
+- `cloudflare/lifecycle.mjs`, `cloudflare/reservations.mjs`: comments only.
+- New `src/data/card-link.js`: the customer → store "send me the link" WhatsApp message + URL (used by the Worker; the screens use it in session 3).
+- Important for the hand check / release: the **live** site's `/api/settings` has no `cardLinkMinCents` until the 5I push, so the Worker refuses the card link against the live settings (fails closed). Locally the Worker reads `NETLIFY_ORDERS_BASE_URL` (localhost), which has it.
+- Not done (session 3): checkout, order page, admin screen, footer, policy pages.
+
+Tests added: Netlify 6 (create/refusals, confirm, late confirm, cancel, mark-sold, settings) + Worker 7 (incl. "card_link order never gets Pix discount or Pix instructions", Stripe refused, WhatsApp/minimum, status endpoint, lifecycle) + 1 message builder.

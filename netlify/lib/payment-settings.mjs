@@ -13,6 +13,8 @@ export function toSettings(row) {
     freePacItems: String(row.free_pac_item_threshold),
     deliveryMin: String(row.delivery_min_business_days),
     deliveryMax: String(row.delivery_max_business_days),
+    // 5K: minimum order total (bags + shipping, centavos) for "Cartão em até 3x". 0 = no minimum.
+    cardLinkMinCents: Number(row.card_link_min_cents ?? 0),
   }
 }
 
@@ -39,6 +41,11 @@ export function validateSettings(settings) {
   for (const [field, label] of numericFields) {
     const value = Number(settings[field])
     if (!Number.isFinite(value) || value < 0) return `Confira ${label}.`
+  }
+  // Optional: a save without it keeps the stored value.
+  if (settings.cardLinkMinCents !== undefined
+    && (!Number.isSafeInteger(settings.cardLinkMinCents) || settings.cardLinkMinCents < 0)) {
+    return 'Confira o valor mínimo para cartão em 3x.'
   }
   if (Number(settings.bagsPerBox) < 1 || Number(settings.freePacItems) < 1
     || Number(settings.deliveryMin) < 1

@@ -30,7 +30,7 @@ function makeOrder({ id = crypto.randomUUID(), productIds = [crypto.randomUUID()
     pixDiscountCents: method === 'pix' ? productIds.length * 500 : 0,
     totalCents: productIds.length * (method === 'pix' ? 4500 : 5000) + 1234,
     paymentMethod: method,
-    paymentStatus: method === 'pix' ? 'aguardando_pix' : 'aguardando_cartao',
+    paymentStatus: { pix: 'aguardando_pix', card: 'aguardando_cartao', card_link: 'aguardando_link_cartao' }[method],
     orderStatus: 'Aguardando pagamento',
     items: productIds.map((productId, index) => ({
       productId,
@@ -580,4 +580,163 @@ test('unexpected database errors never expose or log customer data', async () =>
   assert.equal(bodyText.includes(privateSentinel), false)
   assert.equal(logEntries.join(' ').includes(privateSentinel), false)
   assert.deepEqual(logEntries, ['Orders API operation failed'])
+})
+
+// ---- 5K: manual card link ("Cartão em até 3x sem juros"), confirmed by hand like Pix ----
+
+test('5K: card_link create is refused with a Pix discount or a wrong waiting status (no database needed)', async () => {
+  const api = createOrdersApi({ pool: {}, workerSecret })
+  const base = makeOrder({ method: 'card_link' })
+  assert.equal(base.paymentStatus, 'aguardando_link_cartao')
+  assert.equal(base.pixDiscountCents, 0)
+  const withDiscount = { ...base, pixDiscountCents: 500, totalCents: base.totalCents - 500 }
+  const cardStatus = { ...base, paymentStatus: 'aguardando_cartao' }
+  const pixStatus = { ...base, paymentStatus: 'aguardando_pix' }
+  const linkStatusOnPix = { ...makeOrder({ method: 'pix' }), paymentStatus: 'aguardando_link_cartao' }
+  for (const order of [withDiscount, cardStatus, pixStatus, linkStatusOnPix]) {
+    const response = await api.internal(request('/api/internal/orders', 'POST', { action: 'create', order }))
+    assert.equal(response.status, 400)
+    assert.deepEqual(await responseBody(response), { error: 'Dados do pedido inválidos.' })
+  }
+})
+
+test('5K: card_link order is created, confirmed (pago / Em preparação, bags sold, hold released)', async (t) => {
+  const pool = await localPool(t)
+  if (!pool) return
+  const productIds = [crypto.randomUUID(), crypto.randomUUID()]
+  const orderId = crypto.randomUUID()
+  try {
+    await addProducts(pool, productIds)
+    const api = createOrdersApi({ pool, workerSecret, getUser: adminUser })
+    const order = makeOrder({ id: orderId, productIds, method: 'card_link' })
+    await createOrder(api, order)
+    const { rows } = await pool.query(
+      'SELECT payment_method, payment_status, pix_discount_cents, total_cents FROM orders WHERE id = $1',
+      [orderId],
+    )
+    assert.deepEqual(
+      { ...rows[0], pix_discount_cents: Number(rows[0].pix_discount_cents), total_cents: Number(rows[0].total_cents) },
+      { payment_method: 'card_link', payment_status: 'aguardando_link_cartao', pix_discount_cents: 0, total_cents: 10000 + 1234 },
+    )
+    const listed = (await responseBody(await api.dashboard(request('/api/admin/orders', 'GET'))))
+      .orders.find((entry) => entry.id === orderId)
+    assert.equal(listed.paymentMethod, 'card_link')
+    assert.equal(listed.paymentStatus, 'aguardando_link_cartao')
+
+    const confirmed = await dashboardAction(api, { action: 'confirm_payment', orderId })
+    assert.equal(confirmed.status, 200)
+    const body = await responseBody(confirmed)
+    assert.equal(body.order.paymentStatus, 'pago')
+    assert.equal(body.order.orderStatus, 'Em preparação')
+    assert.equal(body.idempotent, false)
+    assert.deepEqual(body.reservationAction, { type: 'release', productIds, orderId })
+    const { rows: bags } = await pool.query('SELECT status FROM products WHERE id = ANY($1::text[])', [productIds])
+    assert.deepEqual(bags.map((bag) => bag.status), ['sold', 'sold'])
+
+    const again = await responseBody(await dashboardAction(api, { action: 'confirm_payment', orderId }))
+    assert.equal(again.idempotent, true)
+  } finally {
+    await cleanup(pool, [orderId], productIds)
+  }
+})
+
+test('5K: late card_link confirm works if the bag is free, 409 if sold, 503 if the Worker is down', async (t) => {
+  const pool = await localPool(t)
+  if (!pool) return
+  const productIds = [crypto.randomUUID(), crypto.randomUUID(), crypto.randomUUID()]
+  const [freeId, soldId, downId] = [crypto.randomUUID(), crypto.randomUUID(), crypto.randomUUID()]
+  try {
+    await addProducts(pool, productIds)
+    const past = new Date(Date.now() - 1000).toISOString()
+    let hookCalls = 0
+    const freeApi = createOrdersApi({
+      pool, workerSecret, getUser: adminUser,
+      checkLatePixAvailability: async () => { hookCalls += 1; return true },
+    })
+    const downApi = createOrdersApi({
+      pool, workerSecret, getUser: adminUser,
+      checkLatePixAvailability: async () => { throw new Error('Worker down') },
+    })
+    for (const [index, id] of [freeId, soldId, downId].entries()) {
+      await createOrder(freeApi, makeOrder({ id, productIds: [productIds[index]], method: 'card_link', expiresAt: past }))
+    }
+    // The first one was already expired by the cron.
+    assert.equal((await freeApi.internal(request('/api/internal/orders', 'PATCH', { action: 'expire', orderId: freeId }))).status, 200)
+    await pool.query("UPDATE products SET status = 'sold' WHERE id = $1", [productIds[1]])
+
+    const free = await dashboardAction(freeApi, { action: 'confirm_payment', orderId: freeId })
+    assert.equal(free.status, 200)
+    assert.equal((await responseBody(free)).order.paymentStatus, 'pago')
+    assert.equal(hookCalls, 1)
+
+    const sold = await dashboardAction(freeApi, { action: 'confirm_payment', orderId: soldId })
+    assert.equal(sold.status, 409)
+    const soldBody = await responseBody(sold)
+    assert.deepEqual(soldBody, { error: 'Bolsa não está mais disponível – devolva o pagamento ao cliente' })
+    assert.equal(JSON.stringify(soldBody).includes('Pix'), false)
+    assert.equal(hookCalls, 1)
+
+    const down = await dashboardAction(downApi, { action: 'confirm_payment', orderId: downId })
+    assert.equal(down.status, 503)
+    for (const orderId of [soldId, downId]) {
+      assert.deepEqual(await savedStatuses(pool, orderId), { payment_status: 'aguardando_link_cartao', order_status: 'Aguardando pagamento' })
+    }
+  } finally {
+    await cleanup(pool, [freeId, soldId, downId], productIds)
+  }
+})
+
+test('5K: seller cancels a card_link order; a paid card_link order cannot be cancelled', async (t) => {
+  const pool = await localPool(t)
+  if (!pool) return
+  const productIds = [crypto.randomUUID(), crypto.randomUUID()]
+  const [openId, paidId] = [crypto.randomUUID(), crypto.randomUUID()]
+  try {
+    await addProducts(pool, productIds)
+    const api = createOrdersApi({ pool, workerSecret, getUser: adminUser })
+    await createOrder(api, makeOrder({ id: openId, productIds: [productIds[0]], method: 'card_link' }))
+    await createOrder(api, makeOrder({ id: paidId, productIds: [productIds[1]], method: 'card_link' }))
+
+    const cancelled = await dashboardAction(api, { action: 'cancel', orderId: openId })
+    assert.equal(cancelled.status, 200)
+    assert.deepEqual((await responseBody(cancelled)).reservationAction, { type: 'release', productIds: [productIds[0]], orderId: openId })
+    assert.deepEqual(await savedStatuses(pool, openId), { payment_status: 'cancelado', order_status: 'Cancelado' })
+    assert.equal((await responseBody(await dashboardAction(api, { action: 'cancel', orderId: openId }))).idempotent, true)
+    // A cancelled order cannot be confirmed.
+    assert.equal((await dashboardAction(api, { action: 'confirm_payment', orderId: openId })).status, 409)
+
+    assert.equal((await dashboardAction(api, { action: 'confirm_payment', orderId: paidId })).status, 200)
+    const paidCancel = await dashboardAction(api, { action: 'cancel', orderId: paidId })
+    assert.equal(paidCancel.status, 409)
+    assert.deepEqual(await savedStatuses(pool, paidId), { payment_status: 'pago', order_status: 'Em preparação' })
+  } finally {
+    await cleanup(pool, [openId, paidId], productIds)
+  }
+})
+
+test('5K: confirm_payment refuses an open Stripe card order; mark-sold confirms an open card_link order', async (t) => {
+  const pool = await localPool(t)
+  if (!pool) return
+  const productIds = [crypto.randomUUID(), crypto.randomUUID(), crypto.randomUUID()]
+  const [linkId, cardId] = [crypto.randomUUID(), crypto.randomUUID()]
+  try {
+    await addProducts(pool, productIds)
+    const api = createOrdersApi({ pool, workerSecret, getUser: adminUser })
+    await createOrder(api, makeOrder({ id: linkId, productIds: [productIds[0], productIds[1]], method: 'card_link' }))
+    await createOrder(api, makeOrder({ id: cardId, productIds: [productIds[2]], method: 'card' }))
+
+    assert.equal((await dashboardAction(api, { action: 'confirm_payment', orderId: cardId })).status, 409)
+    assert.deepEqual(await savedStatuses(pool, cardId), { payment_status: 'aguardando_cartao', order_status: 'Aguardando pagamento' })
+
+    const sold = await api.markSold(request('/api/admin/products/mark-sold', 'POST', { productId: productIds[0] }))
+    assert.equal(sold.status, 200)
+    assert.deepEqual((await responseBody(sold)).reservationAction, {
+      type: 'release', productIds: [productIds[0], productIds[1]], orderId: linkId,
+    })
+    assert.deepEqual(await savedStatuses(pool, linkId), { payment_status: 'pago', order_status: 'Em preparação' })
+    const { rows } = await pool.query('SELECT status FROM products WHERE id = ANY($1::text[]) ORDER BY id', [[productIds[0], productIds[1]]])
+    assert.deepEqual(rows.map((row) => row.status), ['sold', 'sold'])
+  } finally {
+    await cleanup(pool, [linkId, cardId], productIds)
+  }
 })

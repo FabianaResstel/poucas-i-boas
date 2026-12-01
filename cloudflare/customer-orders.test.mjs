@@ -282,3 +282,52 @@ test('cancel arriving after the webhook reports paid without calling Stripe expi
   assert.deepEqual(await result.json(), { paymentStatus: 'pago', paid: true })
   assert.equal(state.expireCalls, 0)
 })
+
+test('5K: card_link status has the WhatsApp help link only while waiting, and never Pix data', async () => {
+  const db = new OrderD1()
+  const order = makeOrder({
+    customerAccessTokenHash: await hashCustomerAccessToken(token),
+    paymentMethod: 'card_link',
+    paymentStatus: 'aguardando_link_cartao',
+    stripeSessionId: null,
+    bagsSubtotalCents: 11000,
+    pixDiscountCents: 0,
+    shippingAmountCents: 2345,
+    totalCents: 13345,
+  })
+  const state = { order, stripeSession: null, expireCalls: 0 }
+  const orderApi = internalOrderApi(state)
+  let storeSettings = { pixKey: '', pixRecipient: '', pixCity: '', sellerWhatsapp: '+55 (27) 90000-0000', cardLinkMinCents: 0 }
+  const fetchImpl = async (input, options = {}) => {
+    const url = new URL(String(input))
+    if (url.hostname === 'api.stripe.com') throw new Error('Stripe must not be called')
+    if (url.pathname === '/api/settings') return Response.json(storeSettings)
+    return orderApi(input, options)
+  }
+  const statusUrl = new URL(`https://worker.example/api/orders/${orderId}/status`)
+  const status = async () => (await handleCustomerOrderRequest(orderRequest('status'), env(db), 'http://localhost:5173', statusUrl, { fetchImpl })).json()
+
+  const waiting = await status()
+  assert.equal(waiting.order.paymentStatus, 'aguardando_link_cartao')
+  assert.equal(waiting.order.pixDiscountCents, 0)
+  assert.equal('pix' in waiting.order, false)
+  assert.equal(decodeURIComponent(waiting.order.cardLink.whatsappUrl),
+    'https://wa.me/5527900000000?text=Olá! Fiz o pedido PB-0001 (Bolsa teste) e escolhi cartão em até 3x sem juros. Total: R$\u00a0133,45. Pode me enviar o link de pagamento?')
+  const text = JSON.stringify(waiting)
+  for (const privateValue of ['private@example.invalid', '5527999999999', 'Private street', 'customerAccessTokenHash', 'BR.GOV.BCB.PIX']) {
+    assert.equal(text.includes(privateValue), false)
+  }
+
+  // WhatsApp missing in the settings: the order still loads, without the help link.
+  storeSettings = { ...storeSettings, sellerWhatsapp: '' }
+  const noWhatsapp = await status()
+  assert.equal(noWhatsapp.order.cardLink, null)
+  assert.equal('pix' in noWhatsapp.order, false)
+
+  for (const closed of ['pago', 'expirado', 'cancelado']) {
+    state.order.paymentStatus = closed
+    const result = await status()
+    assert.equal('cardLink' in result.order, false)
+    assert.equal('pix' in result.order, false)
+  }
+})

@@ -9,7 +9,7 @@ export default function adminOrdersHandler(request, context) {
   const api = createOrdersApi({
     pool,
     getUser: dashboardUserGetter(request, context),
-    // Late Pix confirmation (after the 24h hold) asks the Worker if the bags are still free.
+    // Late Pix / card link confirmation (after the 24h hold) asks the Worker if the bags are still free.
     checkLatePixAvailability: (input) => checkLatePixAvailability(input),
   })
   return api.dashboard(request).then((response) => forwardReservationAction(response))

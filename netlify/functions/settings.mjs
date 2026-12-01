@@ -56,6 +56,7 @@ export default async function settingsHandler(request, context) {
         free_pac_item_threshold = ${Number(settings.freePacItems)},
         delivery_min_business_days = ${Number(settings.deliveryMin)},
         delivery_max_business_days = ${Number(settings.deliveryMax)},
+        card_link_min_cents = COALESCE(${settings.cardLinkMinCents ?? null}::bigint, card_link_min_cents),
         updated_at = NOW()
       WHERE id = 1
       RETURNING *

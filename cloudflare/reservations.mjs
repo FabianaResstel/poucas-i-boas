@@ -73,6 +73,7 @@ export async function restoreOrderReservations(db, orderId, productIds = []) {
   return Number(result.meta?.changes ?? 0)
 }
 
+// Also used for late card_link (5K) confirmation: D1 stores card_link holds as 'pix' (manual hold).
 export async function claimLatePixReservations(db, { orderId, productIds, now, holdMs = 5 * 60 * 1000 }) {
   const ids = [...new Set(productIds)]
   if (!orderId || !ids.length || ids.length !== productIds.length || typeof db.batch !== 'function') return false

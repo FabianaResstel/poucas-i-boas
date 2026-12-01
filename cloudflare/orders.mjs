@@ -15,6 +15,7 @@ import {
 } from './stripe.mjs'
 import { createCustomerAccessToken, hashCustomerAccessToken } from './customer-access.mjs'
 import { buildPixInstructions } from '../src/data/pix.js'
+import { buildCardLinkRequestUrl } from '../src/data/card-link.js'
 
 // Local dev pages allowed to call `wrangler dev` (Vite alone, or Netlify Dev). Never set in production.
 export const LOCAL_DEV_ORIGINS = ['http://localhost:5173', 'http://localhost:8889']
@@ -26,6 +27,18 @@ const PIX_PAYMENT_WINDOW_MS = 2 * 60 * 60 * 1000
 const PIX_RESERVATION_HOLD_MS = 24 * 60 * 60 * 1000
 const CARD_SESSION_TTL_SECONDS = 120 * 60
 const CARD_RESERVATION_GRACE_MS = 5 * 60 * 1000
+// 5K: manual card link. The seller sends the PagBank/Ton link by hand, so the customer
+// gets the full 24h hold to pay (no 2-hour window).
+const CARD_LINK_PAYMENT_WINDOW_MS = 24 * 60 * 60 * 1000
+const CARD_LINK_RESERVATION_HOLD_MS = 24 * 60 * 60 * 1000
+// 5K: Stripe card checkout (5F) stays in the code but is switched off: the Worker refuses `card`.
+export const STRIPE_CARD_ENABLED = false
+const WAITING_STATUS_BY_METHOD = {
+  pix: 'aguardando_pix',
+  card: 'aguardando_cartao',
+  card_link: 'aguardando_link_cartao',
+}
+const CARD_LINK_UNAVAILABLE = 'O cartão em até 3x não está disponível agora. Você pode pagar com Pix.'
 
 export class OrderError extends Error {
   constructor(status, message) {
@@ -252,9 +265,16 @@ function buildOrder({ body, products, items, shipping, paymentMethod, orderId, n
   if (!Number.isSafeInteger(totalCents) || totalCents < 0) throw new OrderError(422, 'Não foi possível calcular o valor do pedido.')
 
   const cardExpiresAtMs = Number.isSafeInteger(cardExpiresAtSeconds) ? cardExpiresAtSeconds * 1000 : null
-  const reservationExpiresAt = new Date(paymentMethod === 'card'
-    ? cardExpiresAtMs + CARD_RESERVATION_GRACE_MS
-    : now + PIX_RESERVATION_HOLD_MS).toISOString()
+  const reservationExpiresAt = new Date({
+    card: cardExpiresAtMs + CARD_RESERVATION_GRACE_MS,
+    pix: now + PIX_RESERVATION_HOLD_MS,
+    card_link: now + CARD_LINK_RESERVATION_HOLD_MS,
+  }[paymentMethod]).toISOString()
+  const paymentExpiresAt = new Date({
+    card: cardExpiresAtMs,
+    pix: now + PIX_PAYMENT_WINDOW_MS,
+    card_link: now + CARD_LINK_PAYMENT_WINDOW_MS,
+  }[paymentMethod]).toISOString()
   return {
     id: orderId,
     customerName: body.customerName.trim(),
@@ -270,10 +290,10 @@ function buildOrder({ body, products, items, shipping, paymentMethod, orderId, n
     pixDiscountCents,
     totalCents,
     paymentMethod,
-    paymentStatus: paymentMethod === 'pix' ? 'aguardando_pix' : 'aguardando_cartao',
+    paymentStatus: WAITING_STATUS_BY_METHOD[paymentMethod],
     orderStatus: 'Aguardando pagamento',
     items: orderItems,
-    paymentExpiresAt: new Date(paymentMethod === 'card' ? cardExpiresAtMs : now + PIX_PAYMENT_WINDOW_MS).toISOString(),
+    paymentExpiresAt,
     reservationExpiresAt,
   }
 }
@@ -306,6 +326,63 @@ export async function getPixSettings(env, fetchImpl) {
     merchantName: settings.pixRecipient.trim(),
     city: settings.pixCity.trim(),
     sellerWhatsapp: settings.sellerWhatsapp.trim(),
+  }
+}
+
+// 5K: reads the public store settings for the card link. Needs only the store WhatsApp
+// (no Pix key). Any problem fails closed for the card link; Pix is not affected.
+async function readStoreSettings(env, fetchImpl) {
+  let baseUrl
+  try {
+    baseUrl = new URL(env.NETLIFY_ORDERS_BASE_URL ?? env.NETLIFY_BASE_URL)
+  } catch {
+    throw new OrderError(503, CARD_LINK_UNAVAILABLE)
+  }
+  let response
+  try {
+    response = await fetchImpl(new URL('/api/settings', baseUrl), {
+      headers: { Accept: 'application/json' },
+      signal: AbortSignal.timeout(8000),
+    })
+  } catch {
+    throw new OrderError(503, CARD_LINK_UNAVAILABLE)
+  }
+  const settings = response.ok ? await response.json().catch(() => null) : null
+  if (!settings || typeof settings !== 'object') throw new OrderError(503, CARD_LINK_UNAVAILABLE)
+  return settings
+}
+
+function storeWhatsappFrom(settings) {
+  const sellerWhatsapp = typeof settings.sellerWhatsapp === 'string' ? settings.sellerWhatsapp.trim() : ''
+  if (!sellerWhatsapp.replace(/\D/g, '')) throw new OrderError(503, CARD_LINK_UNAVAILABLE)
+  return sellerWhatsapp
+}
+
+export async function getStoreWhatsapp(env, fetchImpl) {
+  return storeWhatsappFrom(await readStoreSettings(env, fetchImpl))
+}
+
+// Store WhatsApp + minimum order total for "Cartão em até 3x" (card_link_min_cents, 0 = no minimum).
+export async function getCardLinkSettings(env, fetchImpl) {
+  const settings = await readStoreSettings(env, fetchImpl)
+  const sellerWhatsapp = storeWhatsappFrom(settings)
+  const minCents = settings.cardLinkMinCents
+  if (!Number.isSafeInteger(minCents) || minCents < 0) throw new OrderError(503, CARD_LINK_UNAVAILABLE)
+  return { sellerWhatsapp, minCents }
+}
+
+function formatBrl(cents) {
+  return new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(cents / 100)
+}
+
+export function cardLinkHelp({ sellerWhatsapp, order }) {
+  return {
+    whatsappUrl: buildCardLinkRequestUrl({
+      sellerWhatsapp,
+      orderNumber: order.orderNumber,
+      itemNames: (order.items ?? []).map((item) => item.name),
+      totalCents: order.totalCents,
+    }),
   }
 }
 
@@ -400,6 +477,7 @@ export async function handleCreateOrder(request, env, origin, url, {
   validateRequest = validateReservations,
   quoteShipping = getServerShippingQuote,
   createCardSession = createStripeCheckoutSession,
+  stripeCardEnabled = STRIPE_CARD_ENABLED,
 } = {}) {
   if (request.method !== 'POST') return json({ error: 'Método não permitido.' }, 405, origin)
   if (getPaymentsMode(env) === 'off') return json({ error: 'A finalização de pedidos está temporariamente indisponível.' }, 503, origin)
@@ -420,18 +498,24 @@ export async function handleCreateOrder(request, env, origin, url, {
     validateCustomer(body)
     const items = parseQuoteItems(body.items)
     const paymentMethod = body.paymentMethod
-    if (!['pix', 'card'].includes(paymentMethod)) throw new OrderError(400, 'Escolha uma forma de pagamento válida.')
+    const acceptedMethods = stripeCardEnabled ? ['pix', 'card_link', 'card'] : ['pix', 'card_link']
+    if (!acceptedMethods.includes(paymentMethod)) throw new OrderError(400, 'Escolha uma forma de pagamento válida.')
     if (paymentMethod === 'card') assertStripeConfiguration(env)
     const orderId = validateOrderId(body.orderId)
 
     const products = await validateRequest(items, customerId, env, fetchImpl, now)
     const shipping = await quoteShipping({ body, items, customerId, env, origin, url, fetchImpl })
     const pixSettings = paymentMethod === 'pix' ? await getPixSettings(env, fetchImpl) : null
+    const cardLinkSettings = paymentMethod === 'card_link' ? await getCardLinkSettings(env, fetchImpl) : null
     const cardExpiresAtSeconds = paymentMethod === 'card' ? Math.floor(now / 1000) + CARD_SESSION_TTL_SECONDS : null
     const customerAccessToken = createCustomerAccessToken()
     const order = {
       ...buildOrder({ body, products, items, shipping, paymentMethod, orderId, now, cardExpiresAtSeconds }),
       customerAccessTokenHash: await hashCustomerAccessToken(customerAccessToken),
+    }
+
+    if (paymentMethod === 'card_link' && order.totalCents < cardLinkSettings.minCents) {
+      throw new OrderError(409, `O cartão em até 3x está disponível a partir de ${formatBrl(cardLinkSettings.minCents)}.`)
     }
 
     if (paymentMethod === 'card') {
@@ -442,24 +526,28 @@ export async function handleCreateOrder(request, env, origin, url, {
       productIds: items.map((item) => item.productId),
       customerId,
       orderId,
-      paymentMethod,
+      // D1 `order_payment_method` only allows 'card' / 'pix' (migration 0003). A card_link
+      // order is stored as 'pix' = "manual 24h hold": same cron/lazy expiry, never asks Stripe.
+      // The real method (card_link) lives only in the Netlify order.
+      paymentMethod: 'pix',
       now,
-      expiresAt: now + PIX_RESERVATION_HOLD_MS,
+      expiresAt: now + (paymentMethod === 'card_link' ? CARD_LINK_RESERVATION_HOLD_MS : PIX_RESERVATION_HOLD_MS),
     })
     if (!claim.claimed) throw new OrderError(409, 'Uma ou mais bolsas não estão reservadas por este navegador.')
 
     try {
       const stored = await sendInternalWrite(env, { action: 'create', order }, { fetchImpl })
       if (!stored.data?.order?.id) throw new OrderError(503, 'Não foi possível salvar o pedido agora.')
+      const publicOrder = { orderNumber: stored.data.order.orderNumber, items: order.items, totalCents: order.totalCents }
       return json({
         orderId: stored.data.order.id,
         orderNumber: stored.data.order.orderNumber,
         customerAccessToken,
         items: order.items.map(({ name, unitPriceCents }) => ({ name, unitPriceCents })),
-        pix: buildPixInstructions({
-          settings: pixSettings,
-          order: { orderNumber: stored.data.order.orderNumber, items: order.items, totalCents: order.totalCents },
-        }),
+        // Own card_link reply: never a `pix` field (no Pix key, QR or discount).
+        ...(paymentMethod === 'card_link'
+          ? { cardLink: cardLinkHelp({ sellerWhatsapp: cardLinkSettings.sellerWhatsapp, order: publicOrder }) }
+          : { pix: buildPixInstructions({ settings: pixSettings, order: publicOrder }) }),
         paymentMethod: order.paymentMethod,
         paymentStatus: order.paymentStatus,
         bagsSubtotalCents: order.bagsSubtotalCents,

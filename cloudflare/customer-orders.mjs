@@ -1,5 +1,5 @@
 import { restoreOrderReservations, releaseOrderReservations } from './reservations.mjs'
-import { getInternalOrdersEndpoint, getPaymentsMode, getPixSettings } from './orders.mjs'
+import { cardLinkHelp, getInternalOrdersEndpoint, getPaymentsMode, getPixSettings, getStoreWhatsapp } from './orders.mjs'
 import { buildPixInstructions } from '../src/data/pix.js'
 import { constantTimeHexEqual, hashCustomerAccessToken } from './customer-access.mjs'
 import { expireStripeCheckoutSession, retrieveStripeCheckoutSession } from './stripe.mjs'
@@ -127,6 +127,14 @@ export async function handleCustomerOrderRequest(request, env, origin, url, {
         safeOrder.pix = buildPixInstructions({ settings: await getPixSettings(env, fetchImpl), order: safeOrder })
       } catch {
         safeOrder.pix = null
+      }
+    }
+    // 5K: while a card link order waits, add the "Não recebeu o link?" WhatsApp help link (never Pix data).
+    if (order.paymentMethod === 'card_link' && order.paymentStatus === 'aguardando_link_cartao') {
+      try {
+        safeOrder.cardLink = cardLinkHelp({ sellerWhatsapp: await getStoreWhatsapp(env, fetchImpl), order: safeOrder })
+      } catch {
+        safeOrder.cardLink = null
       }
     }
     return response({ order: safeOrder }, 200, origin)

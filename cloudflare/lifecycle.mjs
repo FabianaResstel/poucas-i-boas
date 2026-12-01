@@ -64,6 +64,7 @@ export async function runReservationLifecycle(env, {
   let reconciledCard = 0
   const groups = await expiredOrderGroups(env.DB, now)
   for (const group of groups) {
+    // 'pix' = manual 24h hold: Pix orders and card_link (5K) orders, which D1 stores as 'pix'.
     if (group.paymentMethod === 'pix') {
       try {
         await syncOrderPayment(env, group.orderId, 'expire', fetchImpl)

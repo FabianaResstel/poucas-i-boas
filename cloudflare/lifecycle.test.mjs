@@ -263,3 +263,20 @@ test('scheduled handler invokes the same local lifecycle with the simulated cron
   assert.deepEqual(await scheduledTask, { skipped: false, expiredPix: 0, reconciledCard: 0 })
   assert.equal(db.rows.length, 0)
 })
+
+test('5K: expired card_link hold (stored as pix in D1) sends expire, releases the bag and never asks Stripe', async () => {
+  const db = new LifecycleD1()
+  db.rows = [claimed('bag-link', 'card-link-order', 'pix', now - 1)]
+  const calls = []
+  const orderFetch = internalOrderFetch(calls)
+  const fetchImpl = async (input, options) => {
+    if (new URL(String(input)).hostname === 'api.stripe.com') throw new Error('Stripe must not be called')
+    return orderFetch(input, options)
+  }
+  const result = await runReservationLifecycle(env(db, { STRIPE_SECRET_KEY: 'sk_test_mock' }), { now, fetchImpl })
+  assert.deepEqual(result, { skipped: false, expiredPix: 1, reconciledCard: 0 })
+  assert.equal(calls.length, 1)
+  assert.equal(new URL(calls[0].url).pathname, '/api/internal/orders')
+  assert.deepEqual(JSON.parse(calls[0].options.body), { action: 'expire', orderId: 'card-link-order' })
+  assert.equal(db.rows.length, 0)
+})

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import worker from './worker.mjs'
-import { getPaymentsMode, getPixSettings, handleCreateOrder, sendInternalWrite } from './orders.mjs'
+import { STRIPE_CARD_ENABLED, getPaymentsMode, getPixSettings, handleCreateOrder, sendInternalWrite } from './orders.mjs'
 
 const customerId = '11111111-1111-4111-8111-111111111111'
 const customerInfo = {
@@ -33,6 +33,7 @@ const settings = {
   boxWeight: '35',
   bagsPerBox: '2',
   freePacItems: '3',
+  cardLinkMinCents: 0,
 }
 const now = 1_800_000_000_000
 
@@ -167,12 +168,13 @@ function makeFetch({
   onStripeRequest,
   storedOrderOverride,
   shippingPrice = '23.40',
+  storeSettings = settings,
 } = {}) {
   let storedOrder
   return async (input, options = {}) => {
     const url = new URL(String(input))
     if (url.pathname === '/api/products') return Response.json(catalog)
-    if (url.pathname === '/api/settings') return Response.json(settings)
+    if (url.pathname === '/api/settings') return Response.json(storeSettings)
     if (url.hostname === 'api.frenet.com.br') {
       const quoteRequest = JSON.parse(options.body)
       onFrenetRequest?.(quoteRequest)
@@ -384,6 +386,7 @@ test('card checkout uses stored centavo amounts and saves a 2-hour card-only ses
         onStripeRequest: (form) => { stripeForm = form },
         onInternalUpdate: (payload) => { sessionUpdate = payload },
       }),
+      stripeCardEnabled: true,
     })
   const result = await response.json()
   assert.equal(response.status, 201)
@@ -416,6 +419,7 @@ test('PAYMENTS_MODE=test refuses a live Stripe key before claiming bags or makin
     new URL('https://worker.example/api/orders'), {
       now,
       fetchImpl: async () => { fetchCount += 1; throw new Error('network must not be called') },
+      stripeCardEnabled: true,
     })
   assert.equal(response.status, 503)
   assert.equal(fetchCount, 0)
@@ -446,4 +450,128 @@ test('Pix settings fall back to NETLIFY_BASE_URL when NETLIFY_ORDERS_BASE_URL is
   const pix = await getPixSettings({ NETLIFY_BASE_URL: 'https://poucas-i-boas.netlify.app' }, fetchImpl)
   assert.deepEqual(requested, ['https://poucas-i-boas.netlify.app/api/settings'])
   assert.equal(pix.key, settings.pixKey)
+})
+
+// ---- 5K: manual card link ("Cartão em até 3x sem juros") ----
+
+const DAY_MS = 24 * 60 * 60 * 1000
+
+async function createCardLinkOrder({ storeSettings = settings, onInternalWrite, db = new MemoryOrderD1(), method = 'card_link' } = {}) {
+  if (!db.rows.length) db.rows = [reservation('bag-a'), reservation('bag-b')]
+  let writes = 0
+  const fetchCalls = []
+  const fetchImpl = makeFetch({ storeSettings, onInternalWrite: (payload) => { writes += 1; onInternalWrite?.(payload) } })
+  const response = await handleCreateOrder(orderRequest({ method }), makeEnv({ db }), undefined,
+    new URL('https://worker.example/api/orders'), {
+      now,
+      fetchImpl: async (input, options) => { fetchCalls.push(new URL(String(input))); return fetchImpl(input, options) },
+    })
+  return { response, result: await response.json(), db, writes, fetchCalls }
+}
+
+test('5K: card_link order never gets Pix discount or Pix instructions', async () => {
+  let sentOrder
+  const { response, result } = await createCardLinkOrder({ onInternalWrite: (payload) => { sentOrder = payload.order } })
+  assert.equal(response.status, 201)
+  assert.equal(sentOrder.pixDiscountCents, 0)
+  assert.equal(result.pixDiscountCents, 0)
+  assert.equal('pix' in result, false)
+  const text = JSON.stringify(result)
+  for (const pixValue of [settings.pixKey, 'BR.GOV.BCB.PIX', 'brCode', 'Segue o comprovante']) {
+    assert.equal(text.includes(pixValue), false, `reply must not contain ${pixValue}`)
+  }
+  assert.equal(/pix/i.test(decodeURIComponent(result.cardLink.whatsappUrl)), false)
+})
+
+test('5K: card_link order = bags + shipping, aguardando_link_cartao, 24h window and hold, D1 hold stored as pix', async () => {
+  let sentOrder
+  const { response, result, db } = await createCardLinkOrder({ onInternalWrite: (payload) => { sentOrder = payload.order } })
+  assert.equal(response.status, 201)
+  assert.equal(sentOrder.paymentMethod, 'card_link')
+  assert.equal(sentOrder.paymentStatus, 'aguardando_link_cartao')
+  assert.equal(sentOrder.bagsSubtotalCents, 30015)
+  assert.equal(sentOrder.shippingAmountCents, 2340)
+  assert.equal(sentOrder.totalCents, 30015 + 2340)
+  assert.equal(new Date(sentOrder.paymentExpiresAt).getTime(), now + DAY_MS)
+  assert.equal(new Date(sentOrder.reservationExpiresAt).getTime(), now + DAY_MS)
+  assert.equal(result.paymentMethod, 'card_link')
+  assert.equal(result.paymentStatus, 'aguardando_link_cartao')
+  assert.equal(result.totalCents, 32355)
+  assert.equal(new Date(result.paymentExpiresAt).getTime(), now + DAY_MS)
+  assert.equal('checkoutUrl' in result, false)
+  assert.equal(db.rows.every((row) => row.order_id === sentOrder.id && row.order_payment_method === 'pix'), true)
+  assert.equal(db.rows.every((row) => row.expires_at_ms === now + DAY_MS), true)
+  // WhatsApp help link to the store number with the ready message.
+  const help = new URL(result.cardLink.whatsappUrl)
+  assert.equal(help.origin + help.pathname, 'https://wa.me/5527999999999')
+  assert.equal(help.searchParams.get('text'),
+    'Olá! Fiz o pedido PB-0001 (Bolsa A, Bolsa B) e escolhi cartão em até 3x sem juros. Total: R$\u00a0323,55. Pode me enviar o link de pagamento?')
+  assert.deepEqual(Object.keys(result.cardLink), ['whatsappUrl'])
+})
+
+test('5K: Stripe card is refused while switched off, before any claim, request or write', async () => {
+  assert.equal(STRIPE_CARD_ENABLED, false)
+  const db = new MemoryOrderD1()
+  db.rows = [reservation('bag-a'), reservation('bag-b')]
+  let fetchCount = 0
+  const response = await handleCreateOrder(orderRequest({ method: 'card' }), makeEnv({ db }), undefined,
+    new URL('https://worker.example/api/orders'), {
+      now,
+      fetchImpl: async () => { fetchCount += 1; throw new Error('network must not be called') },
+    })
+  assert.equal(response.status, 400)
+  assert.deepEqual(await response.json(), { error: 'Escolha uma forma de pagamento válida.' })
+  assert.equal(fetchCount, 0)
+  assert.equal(db.rows.every((row) => row.order_id === null), true)
+})
+
+test('5K: card_link works with an empty Pix key, and fails closed when the store WhatsApp is missing', async () => {
+  const noPix = { ...settings, pixKey: '', pixRecipient: '', pixCity: '' }
+  const ok = await createCardLinkOrder({ storeSettings: noPix })
+  assert.equal(ok.response.status, 201)
+  assert.match(ok.result.cardLink.whatsappUrl, /^https:\/\/wa\.me\/5527999999999\?text=/)
+
+  for (const sellerWhatsapp of ['', '   ', undefined]) {
+    const failed = await createCardLinkOrder({ storeSettings: { ...settings, sellerWhatsapp } })
+    assert.equal(failed.response.status, 503)
+    assert.deepEqual(failed.result, { error: 'O cartão em até 3x não está disponível agora. Você pode pagar com Pix.' })
+    assert.equal(failed.writes, 0)
+    assert.equal(failed.db.rows.every((row) => row.order_id === null), true)
+  }
+})
+
+test('5K: card_link minimum value: 0 allows, below minimum 409, unreadable setting refuses card but Pix still works', async () => {
+  const atMinimum = await createCardLinkOrder({ storeSettings: { ...settings, cardLinkMinCents: 32355 } })
+  assert.equal(atMinimum.response.status, 201)
+
+  const below = await createCardLinkOrder({ storeSettings: { ...settings, cardLinkMinCents: 50000 } })
+  assert.equal(below.response.status, 409)
+  assert.match(below.result.error, /^O cartão em até 3x está disponível a partir de R\$\s500,00\.$/)
+  assert.equal(below.writes, 0)
+  assert.equal(below.db.rows.every((row) => row.order_id === null), true)
+
+  // Settings without the field (like the live site before the migration), or a bad value.
+  const { cardLinkMinCents, ...withoutMinimum } = settings
+  for (const storeSettings of [withoutMinimum, { ...settings, cardLinkMinCents: -1 }, { ...settings, cardLinkMinCents: '0' }]) {
+    const refused = await createCardLinkOrder({ storeSettings })
+    assert.equal(refused.response.status, 503)
+    assert.equal(refused.writes, 0)
+    const pix = await createCardLinkOrder({ storeSettings, method: 'pix' })
+    assert.equal(pix.response.status, 201)
+    assert.equal(pix.result.paymentStatus, 'aguardando_pix')
+  }
+
+  // Settings endpoint down: card refused.
+  const db = new MemoryOrderD1()
+  db.rows = [reservation('bag-a'), reservation('bag-b')]
+  const base = makeFetch()
+  const response = await handleCreateOrder(orderRequest({ method: 'card_link' }), makeEnv({ db }), undefined,
+    new URL('https://worker.example/api/orders'), {
+      now,
+      fetchImpl: async (input, options) => (new URL(String(input)).pathname === '/api/settings'
+        ? Response.json({ error: 'down' }, { status: 500 })
+        : base(input, options)),
+    })
+  assert.equal(response.status, 503)
+  assert.equal(db.rows.every((row) => row.order_id === null), true)
 })

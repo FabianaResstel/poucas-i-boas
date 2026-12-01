@@ -4,6 +4,7 @@ import { formatOrderNumber } from './payment-settings.mjs'
 const paymentStatuses = new Set([
   'aguardando_pix',
   'aguardando_cartao',
+  'aguardando_link_cartao',
   'pago',
   'expirado',
   'cancelado',
@@ -15,11 +16,21 @@ const fulfillmentStatuses = new Set([
   'Entregue',
   'Cancelado',
 ])
-const pendingStatuses = ['aguardando_pix', 'aguardando_cartao']
+// The waiting status of each payment method. `card_link` (5K) is the manual card link
+// ("Cartão em até 3x sem juros"), confirmed by hand like Pix.
+const waitingStatusByMethod = {
+  pix: 'aguardando_pix',
+  card: 'aguardando_cartao',
+  card_link: 'aguardando_link_cartao',
+}
+const pendingStatuses = Object.values(waitingStatusByMethod)
+// Methods the seller confirms by hand in the dashboard.
+const manualPaymentMethods = ['pix', 'card_link']
 const closedPaymentStatuses = ['cancelado', 'expirado']
 // Statuses the seller may pick by hand, and only once payment is `pago`.
 const manualFulfillmentStatuses = new Set(['Em preparação', 'Enviado', 'Entregue'])
 const latePixUnavailable = 'Bolsa não está mais disponível – devolva o Pix ao cliente'
+const lateCardLinkUnavailable = 'Bolsa não está mais disponível – devolva o pagamento ao cliente'
 const cardPaymentInProgress = 'Pagamento por cartão em andamento'
 const fulfillmentErrors = {
   automatic: 'O status "Aguardando pagamento" muda sozinho e não pode ser escolhido.',
@@ -80,8 +91,8 @@ function validCreateOrder(order) {
   if (order.totalCents !== order.bagsSubtotalCents - (order.pixDiscountCents ?? 0) + order.shippingAmountCents) return false
   if (order.pixDiscountCents && order.paymentMethod !== 'pix') return false
   if (order.pixDiscountCents > order.bagsSubtotalCents) return false
-  if (!['card', 'pix'].includes(order.paymentMethod)) return false
-  if (order.paymentStatus !== (order.paymentMethod === 'pix' ? 'aguardando_pix' : 'aguardando_cartao')) return false
+  if (!Object.hasOwn(waitingStatusByMethod, order.paymentMethod)) return false
+  if (order.paymentStatus !== waitingStatusByMethod[order.paymentMethod]) return false
   if (order.orderStatus !== 'Aguardando pagamento') return false
   if (!Array.isArray(order.items) || !order.items.length) return false
   const seen = new Set()
@@ -185,14 +196,15 @@ function transitionPayment(row, nextStatus, {
   if (row.payment_status === nextStatus) return { row, changed: false }
   if (['cancelado', 'expirado'].includes(row.payment_status)
     && ['cancelado', 'expirado'].includes(nextStatus)) return { row, changed: false }
-  if (allowLatePix && row.payment_status === 'expirado' && row.payment_method === 'pix' && nextStatus === 'pago') {
+  if (allowLatePix && row.payment_status === 'expirado' && manualPaymentMethods.includes(row.payment_method)
+    && nextStatus === 'pago') {
     return { nextStatus, orderStatus: prepare ? 'Em preparação' : row.order_status, changed: true }
   }
   if (allowStripePaid && row.payment_status === 'cancelado' && row.payment_method === 'card' && nextStatus === 'pago') {
     return { nextStatus, orderStatus: prepare ? 'Em preparação' : row.order_status, changed: true }
   }
   if (!pendingStatuses.includes(row.payment_status)) return { error: 'O pedido não permite essa alteração.' }
-  if (nextStatus === 'aguardando_pix' || nextStatus === 'aguardando_cartao') {
+  if (pendingStatuses.includes(nextStatus)) {
     return { error: 'O pedido não permite essa alteração.' }
   }
   const orderStatus = cancelOrder
@@ -368,7 +380,8 @@ async function changeFulfillment(pool, body) {
   })
 }
 
-async function confirmPix(pool, body, checkAvailability) {
+// Seller confirms a manual payment (Pix or card link), also late (after the 24h hold).
+async function confirmManualPayment(pool, body, checkAvailability) {
   if (!isSafeId(body?.orderId)) return fixedError(400, 'Pedido inválido.')
   return withTransaction(pool, async (client) => {
     const row = await lockOrder(client, body.orderId)
@@ -378,9 +391,11 @@ async function confirmPix(pool, body, checkAvailability) {
       idempotent: true,
       reservationAction: reservationRelease((row.items ?? []).map((item) => item.productId), row.id),
     })
-    if (row.payment_method !== 'pix' || !['aguardando_pix', 'expirado'].includes(row.payment_status)) {
-      return fixedError(409, 'O pedido não está aguardando confirmação Pix.')
+    if (!manualPaymentMethods.includes(row.payment_method)
+      || ![waitingStatusByMethod[row.payment_method], 'expirado'].includes(row.payment_status)) {
+      return fixedError(409, 'O pedido não está aguardando confirmação de pagamento.')
     }
+    const lateUnavailable = row.payment_method === 'pix' ? latePixUnavailable : lateCardLinkUnavailable
 
     const late = row.payment_status === 'expirado'
       || !row.reservation_expires_at
@@ -392,7 +407,7 @@ async function confirmPix(pool, body, checkAvailability) {
         [productIds],
       )
       if (products.length !== productIds.length || products.some((product) => product.status !== 'available')) {
-        return fixedError(409, latePixUnavailable)
+        return fixedError(409, lateUnavailable)
       }
       if (!checkAvailability) return fixedError(503, 'Não foi possível confirmar a disponibilidade agora.')
       let available
@@ -401,7 +416,7 @@ async function confirmPix(pool, body, checkAvailability) {
       } catch {
         return fixedError(503, 'Não foi possível confirmar a disponibilidade agora.')
       }
-      if (available !== true) return fixedError(409, latePixUnavailable)
+      if (available !== true) return fixedError(409, lateUnavailable)
     }
 
     const result = await updatePayment(client, row, 'pago', { prepare: true, allowLatePix: late })
@@ -558,7 +573,10 @@ export function createOrdersApi({ pool, getUser, workerSecret, checkLatePixAvail
         const body = await readJson(request)
         if (!body) return fixedError(400, 'O conteúdo enviado não é um JSON válido.')
         if (body.action === 'fulfillment') return changeFulfillment(pool, body)
-        if (body.action === 'confirm_pix') return confirmPix(pool, body, checkLatePixAvailability)
+        // One shared action for Pix and card link; `confirm_pix` is kept for the current dashboard.
+        if (body.action === 'confirm_payment' || body.action === 'confirm_pix') {
+          return confirmManualPayment(pool, body, checkLatePixAvailability)
+        }
         if (body.action === 'cancel') return cancelDashboardOrder(pool, body)
         return fixedError(400, 'Ação de pedido inválida.')
       })

@@ -44,6 +44,25 @@ test('settings include Pix city and seller WhatsApp and validate both fields', (
   assert.match(validateSettings({ ...settings, sellerWhatsapp: null }), /dados do Pix e do WhatsApp/)
 })
 
+test('5K: settings expose cardLinkMinCents (default 0) and validate it', () => {
+  const row = {
+    pix_key: '', pix_recipient: '', pix_city: '', seller_whatsapp: '5527999999999',
+    origin_cep: '29090-030', box_length_cm: 30, box_width_cm: 28, box_height_cm: 5, box_weight_grams: 35,
+    bags_per_box: 2, free_pac_item_threshold: 2, delivery_min_business_days: 7, delivery_max_business_days: 15,
+  }
+  assert.equal(toSettings(row).cardLinkMinCents, 0)
+  // PostgreSQL returns BIGINT as a string.
+  const settings = toSettings({ ...row, card_link_min_cents: '15000' })
+  assert.equal(settings.cardLinkMinCents, 15000)
+  assert.equal(validateSettings(settings), null)
+  // Optional on save (the current dashboard does not send it yet).
+  const { cardLinkMinCents, ...withoutMin } = settings
+  assert.equal(validateSettings(withoutMin), null)
+  for (const bad of [-1, 1.5, '100', null]) {
+    assert.match(validateSettings({ ...settings, cardLinkMinCents: bad }), /valor mínimo para cartão em 3x/)
+  }
+})
+
 test('Netlify orders migration allocates unique sequential identity numbers on local PostgreSQL', async (t) => {
   const statePath = path.resolve('.netlify/state.json')
   let state
