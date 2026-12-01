@@ -10,12 +10,16 @@ export const MANUAL_FULFILLMENT_STATUSES = ['Em preparação', 'Enviado', 'Entre
 export const PAYMENT_STATUS_LABELS = {
   aguardando_pix: 'Aguardando Pix',
   aguardando_cartao: 'Aguardando cartão',
+  aguardando_link_cartao: 'Aguardando cartão (link)',
   pago: 'Pago',
   expirado: 'Expirado',
   cancelado: 'Cancelado',
 }
 
-export const PAYMENT_METHOD_LABELS = { pix: 'Pix', card: 'Cartão' }
+export const PAYMENT_METHOD_LABELS = { pix: 'Pix', card: 'Cartão', card_link: 'Cartão – link' }
+
+// Statuses the seller confirms by hand (Pix and the manual card link).
+const WAITING_MANUAL_STATUS = { pix: 'aguardando_pix', card_link: 'aguardando_link_cartao' }
 
 const connectionError = 'Sem conexão com o servidor. Confira a internet e tente novamente.'
 
@@ -52,7 +56,10 @@ export function formatAddress(address) {
 // Which buttons and which dropdown choices an order gets on the dashboard.
 // Mirrors the server rules (the server still checks everything).
 export function allowedActions(order) {
-  const isPix = order?.paymentMethod === 'pix'
+  const method = order?.paymentMethod
+  const isPix = method === 'pix'
+  const isCardLink = method === 'card_link'
+  const waitingStatus = WAITING_MANUAL_STATUS[method]
   const status = order?.paymentStatus
   const isPaid = status === 'pago'
   const current = order?.orderStatus ?? ''
@@ -63,14 +70,52 @@ export function allowedActions(order) {
     // Pix waiting for payment; an expired Pix can still be confirmed late if the bag is free.
     confirmPix: isPix && (status === 'aguardando_pix' || status === 'expirado'),
     latePix: isPix && status === 'expirado',
-    cancel: isPix && status === 'aguardando_pix',
+    // Card link: same rules as Pix (confirm, late confirm if the bag is free, cancel while waiting).
+    confirmCardLink: isCardLink && (status === 'aguardando_link_cartao' || status === 'expirado'),
+    lateCardLink: isCardLink && status === 'expirado',
+    cancel: Boolean(waitingStatus) && status === waitingStatus,
     canChangeFulfillment: isPaid,
     fulfillmentChoices,
   }
 }
 
 export function needsAttention(orders) {
-  return (orders ?? []).filter((order) => order?.paymentStatus === 'aguardando_pix')
+  return (orders ?? []).filter((order) => ['aguardando_pix', 'aguardando_link_cartao'].includes(order?.paymentStatus))
+}
+
+export function countByPaymentStatus(orders, status) {
+  return (orders ?? []).filter((order) => order?.paymentStatus === status).length
+}
+
+// Card link orders: the 24h reservation is over (status "expirado", or the end time has passed).
+export function reservationExpired(order, now = Date.now()) {
+  if (order?.paymentMethod !== 'card_link') return false
+  if (order.paymentStatus === 'expirado') return true
+  if (order.paymentStatus !== 'aguardando_link_cartao' || !order.reservationExpiresAt) return false
+  const end = Date.parse(order.reservationExpiresAt)
+  return Number.isFinite(end) && end <= now
+}
+
+// Configurações → "Valor mínimo para cartão em 3x": the field is in reais, the server stores centavos.
+export function minCentsToField(cents) {
+  const value = Number(cents)
+  if (!Number.isSafeInteger(value) || value <= 0) return '0'
+  return (value / 100).toFixed(2)
+}
+
+// '' or 0 → 0 (no minimum). Negative or not a number → null (refused before saving).
+export function minFieldToCents(text) {
+  const clean = String(text ?? '').trim().replace(',', '.')
+  if (!clean) return 0
+  if (!/^\d+(\.\d{1,2})?$/.test(clean)) return null
+  const cents = Math.round(Number(clean) * 100)
+  return Number.isSafeInteger(cents) ? cents : null
+}
+
+// "Copiar valor": just the number in Brazilian format, e.g. 123,45 (easy to paste in PagBank/Ton).
+export function amountForLink(cents) {
+  const value = Number.isFinite(Number(cents)) ? Number(cents) / 100 : 0
+  return new Intl.NumberFormat('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2, useGrouping: false }).format(value)
 }
 
 async function requestJson(fetchImpl, url, options, fallbackError) {
@@ -106,9 +151,10 @@ export async function loadOrders({ fetchImpl = fetch } = {}) {
   return Array.isArray(data?.orders) ? data.orders : []
 }
 
-export function confirmPix(orderId, { fetchImpl = fetch } = {}) {
-  return postJson(fetchImpl, ORDERS_URL, { action: 'confirm_pix', orderId },
-    'Não foi possível confirmar o Pix. Tente novamente.')
+// One shared server action for Pix and card link (5K).
+export function confirmPayment(orderId, { fetchImpl = fetch } = {}) {
+  return postJson(fetchImpl, ORDERS_URL, { action: 'confirm_payment', orderId },
+    'Não foi possível confirmar o pagamento. Tente novamente.')
 }
 
 export function cancelOrder(orderId, { fetchImpl = fetch } = {}) {

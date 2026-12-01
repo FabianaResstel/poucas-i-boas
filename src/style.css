@@ -844,6 +844,11 @@ a {
   border-color: var(--purple);
 }
 
+.payment-method.is-disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
 .payment-method input {
   flex: 0 0 auto;
   margin: 3px 0 0;
@@ -1048,6 +1053,20 @@ a {
 
 .customer-order-status,
 .customer-order-summary,
+/* 5K: card link thank-you box (same look as the Pix box, simple paragraphs). */
+.card-link-instructions {
+  display: grid;
+  gap: .65rem;
+  margin: 1rem 0;
+  padding: 1.2rem;
+  border-radius: 1.25rem;
+  background: rgba(244, 238, 250, .9);
+}
+
+.card-link-instructions p {
+  margin: 0;
+}
+
 .pix-instructions {
   display: grid;
   gap: .65rem;

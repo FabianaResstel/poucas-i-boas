@@ -50,8 +50,8 @@ Last updated: 2026-11-30. Full spec: `docs/task5-payments-spec.md`.
 
 ## Current test result
 
-`npm test` (runs test files one at a time), 2026-12-01 after 5K-1b + 5K-2: **179 tests**. With Netlify Dev: 179 passed, 0 failed, 0 skipped. Without Netlify Dev: 163 passed, 16 skipped (the DB tests), 0 failed.
-(Before: 163 → 165 after 5K-1 → 179.)
+`npm test` (runs test files one at a time), 2026-12-01 after 5K-3: **193 tests**. With Netlify Dev: 193 passed, 0 failed, 0 skipped. Without Netlify Dev: 177 passed, 16 skipped (the DB tests), 0 failed.
+(Before: 163 → 165 after 5K-1 → 179 after 5K-1b + 5K-2 → 193.)
 The Netlify DB tests need the local database running: start Netlify Dev first (`netlify dev --port 8889 --offline`), otherwise those tests show as skipped.
 
 ## Migrations applied locally
@@ -190,3 +190,22 @@ Worker (5K-2):
 - Not done (session 3): checkout, order page, admin screen, footer, policy pages.
 
 Tests added: Netlify 6 (create/refusals, confirm, late confirm, cancel, mark-sold, settings) + Worker 7 (incl. "card_link order never gets Pix discount or Pix instructions", Stripe refused, WhatsApp/minimum, status endpoint, lifecycle) + 1 message builder.
+
+### 5K-3 — screens and texts (2026-12-01, session 3): DONE
+
+Front end only. No Worker or Netlify API change. Nothing committed, pushed or deployed.
+
+- **Checkout** (`CheckoutPage.jsx`): choices are **Pix** and **"Cartão em até 3x sem juros"** (sends `card_link`). The Stripe "Cartão" choice and its redirect are gone. Card description: "Parcele em até 3x sem juros. Enviamos o link de pagamento seguro (PagBank ou Ton) pelo WhatsApp." Button "Finalizar pedido" (Pix keeps "Gerar Pix"). No Pix discount lines for the card. The minimum comes from `GET /api/settings` (`cardLinkMinCents`): total (bags + frete) below it → card greyed out with "Cartão em até 3x a partir de R$ X". If the minimum can't be loaded, or no shipping is chosen yet, the card is not greyed out (the Worker decides). Helper `cardLinkBelowMinimum` in `src/data/checkout.js`.
+- **Order page** (`CustomerOrderPages.jsx`): new `CardLinkInstructions` (plan text, "Pague em até 24 horas depois de receber o link.", "Não recebeu o link? Fale com a gente no WhatsApp" button from the Worker's `cardLink.whatsappUrl`; no button if it is missing). Status label "Aguardando pagamento pelo link do cartão". Pix leak fix: "Desconto nas bolsas" only when `pixDiscountCents > 0` (new `OrderSummary`).
+  - Owner decision: the customer's phone is **never shown or stored in the browser**. The text always says "para o WhatsApp informado no pedido". Only the Worker reply is saved in the browser (as for Pix).
+- **Admin** (`OwnerDashboard.jsx`, `src/data/admin-orders.js`, `owner-dashboard.css`):
+  - Labels "Aguardando cartão (link)" and "Cartão – link".
+  - Card link order card: "Valor para o link" (total, with bolsas + frete), "Copiar valor" (copies just the number, e.g. `123,45`), "Abrir WhatsApp da cliente" (customer phone, 55 added when missing, message with "Por favor, faça o pagamento em até 24 horas para garantir a sua bolsa."), "Reservada até …", yellow "Reserva expirada — confira se a bolsa ainda está disponível antes de enviar o link." (status `expirado` or end time passed), "Confirmar pagamento" / "Confirmar pagamento (atrasado)", "Cancelar pedido".
+  - **All confirms (Pix too) now use the `confirm_payment` action** (`confirmPayment` replaces `confirmPix` in `admin-orders.js`). Pix button text is unchanged.
+  - Overview: new count "Aguardando cartão (link)"; "Precisa de atenção" lists these orders.
+  - Configurações: new field "Valor mínimo para cartão em 3x (R$)" (0 = no minimum), saved as `cardLinkMinCents`.
+- **Messages**: `src/data/card-link.js` now also has the store → customer message (`buildCardLinkSendMessage` / `buildCardLinkSendUrl`). Still one builder file.
+- **Texts** (`src/content/storeInfo.js`): footer card text "Cartão de crédito em até 3x sem juros (link seguro PagBank ou Ton, enviado pelo WhatsApp)"; Termos → "Reserva e pagamento" new paragraph (Pix or card 3x, PagBank/Ton link on WhatsApp, 24h hold, confirmed after approval); Privacidade → WhatsApp used to send the link. Trocas e devoluções: **no change, no refund line**. `cardEnabled` stays `false` (comment: "until the 5K hand check passes").
+- CSS: greyed-out payment choice and card link box (`src/style.css`).
+- Tests: 193 (179 + 14 front end). Without Netlify Dev: 177 passed, 16 skipped, 0 failed. With Netlify Dev (`--offline`, local DB): 193 passed, 0 skipped, 0 failed.
+- Left for 5K-4: owner hand check on localhost:8889; set `cardEnabled: true` after it passes; docs (5I checklist line "cardEnabled true only after Stripe is live", spec, `CLAUDE.md` release order).

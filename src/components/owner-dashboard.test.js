@@ -162,3 +162,71 @@ test('Precisa de atenção lists real aguardando_pix orders only', () => {
   const failed = html(dashboard.AttentionList, { orders: [], ordersError: 'Entre no painel para continuar.', onOpenOrders: () => {} })
   assert.match(failed, /Entre no painel para continuar\./)
 })
+
+function cardLinkOrder(overrides = {}) {
+  return makeOrder({
+    paymentMethod: 'card_link',
+    paymentStatus: 'aguardando_link_cartao',
+    customerPhone: '(27) 90000-0000',
+    pixDiscountCents: 0,
+    totalCents: 13345,
+    reservationExpiresAt: '2026-12-02T17:30:00.000Z',
+    ...overrides,
+  })
+}
+
+const beforeEnd = Date.parse('2026-12-02T12:00:00.000Z')
+const afterEnd = Date.parse('2026-12-02T18:00:00.000Z')
+
+test('5K: card_link waiting shows label, value for the link, copy, customer WhatsApp, reserved-until and Confirmar pagamento', () => {
+  const markup = html(dashboard.OrderCard, { order: cardLinkOrder(), now: beforeEnd })
+  assert.match(markup, /Forma de pagamento: Cartão – link/)
+  assert.match(markup, /Aguardando cartão \(link\)/)
+  assert.match(markup, /Valor para o link/)
+  assert.match(markup, /R\$\s133,45/)
+  assert.match(markup, /bolsas R\$\s110,00 \+ frete R\$\s23,45/)
+  assert.match(markup, /Reservada até 02\/12\/2026,? 14:30/)
+  assert.deepEqual(buttons(markup), ['Copiar valor', 'Confirmar pagamento', 'Cancelar pedido'])
+  const link = /<a[^>]*href="(https:\/\/wa\.me\/5527900000000\?text=[^"]+)"[^>]*>Abrir WhatsApp da cliente<\/a>/.exec(markup)
+  assert.ok(link, 'Abrir WhatsApp da cliente link')
+  const message = decodeURIComponent(link[1].replace(/&amp;/g, '&').split('text=')[1])
+  assert.ok(message.includes('Por favor, faça o pagamento em até 24 horas para garantir a sua bolsa.'))
+  assert.match(message, /PB-0007/)
+  assert.doesNotMatch(markup, /Reserva expirada/)
+  assert.doesNotMatch(markup, /Desconto Pix|Confirmar Pix/)
+})
+
+test('5K: yellow "Reserva expirada" warning only when the card_link reservation is over', () => {
+  const warning = /Reserva expirada — confira se a bolsa ainda está disponível antes de enviar o link\./
+  const pastEnd = html(dashboard.OrderCard, { order: cardLinkOrder(), now: afterEnd })
+  assert.match(pastEnd, warning)
+  assert.ok(pastEnd.indexOf('Reserva expirada') < pastEnd.indexOf('Confirmar pagamento'), 'warning above the buttons')
+
+  const expired = html(dashboard.OrderCard, { order: cardLinkOrder({ paymentStatus: 'expirado', orderStatus: 'Cancelado' }), now: beforeEnd })
+  assert.match(expired, warning)
+  assert.deepEqual(buttons(expired), ['Copiar valor', 'Confirmar pagamento (atrasado)'])
+
+  const paid = html(dashboard.OrderCard, { order: cardLinkOrder({ paymentStatus: 'pago', orderStatus: 'Em preparação' }), now: afterEnd })
+  assert.doesNotMatch(paid, /Reserva expirada|Valor para o link|Abrir WhatsApp da cliente/)
+  assert.deepEqual(buttons(paid), [])
+
+  const cancelled = html(dashboard.OrderCard, { order: cardLinkOrder({ paymentStatus: 'cancelado', orderStatus: 'Cancelado' }), now: afterEnd })
+  assert.doesNotMatch(cancelled, /Reserva expirada|Valor para o link/)
+  assert.deepEqual(buttons(cancelled), [])
+
+  // Pix orders never get the card link warning.
+  assert.doesNotMatch(html(dashboard.OrderCard, { order: makeOrder({ paymentStatus: 'expirado', orderStatus: 'Cancelado' }), now: afterEnd }), /Reserva expirada/)
+})
+
+test('5K: Precisa de atenção lists card_link orders waiting for the link', () => {
+  const markup = html(dashboard.AttentionList, { orders: [cardLinkOrder({ orderNumber: 'PB-0010' })], onOpenOrders: () => {} })
+  assert.match(markup, /PB-0010 · Aguardando cartão \(link\)/)
+  assert.doesNotMatch(markup, /Nenhum pedido para revisar/)
+})
+
+test('5K: Configurações has the "Valor mínimo para cartão em 3x" field', () => {
+  const markup = html(dashboard.CardLinkMinSetting, { value: '150.00', onChange: () => {} })
+  assert.match(markup, /Valor mínimo para cartão em 3x/)
+  assert.match(markup, /<input type="number" min="0" step="0.01" value="150.00"\/>/)
+  assert.match(markup, /0 = sem valor mínimo/)
+})

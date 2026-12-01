@@ -31,15 +31,97 @@ function html(component, props) {
   return renderToStaticMarkup(createElement(component, props))
 }
 
-test('checkout payment choice offers only Cartão and Pix', () => {
+test('5K: checkout payment choice offers exactly Pix and Cartão em até 3x sem juros (no Stripe)', () => {
   const markup = html(checkout.PaymentMethodChoice, { paymentsMode: 'test', paymentMethod: 'pix', onSelect: () => {} })
   const inputs = markup.match(/<input[^>]*>/g) ?? []
   const choices = inputs.map((input) => /value="([^"]+)"/.exec(input)?.[1])
-  assert.deepEqual(choices, ['card', 'pix'])
-  assert.match(markup, /<strong>Cartão<\/strong>/)
+  assert.deepEqual(choices, ['pix', 'card_link'])
   assert.match(markup, /<strong>Pix<\/strong>/)
-  assert.deepEqual(inputs.map((input) => /\bchecked=""/.test(input)), [false, true])
-  assert.doesNotMatch(markup, /paypal/i)
+  assert.match(markup, /<strong>Cartão em até 3x sem juros<\/strong>/)
+  assert.match(markup, /Parcele em até 3x sem juros\. Enviamos o link de pagamento seguro \(PagBank ou Ton\) pelo WhatsApp\./)
+  assert.deepEqual(inputs.map((input) => /\bchecked=""/.test(input)), [true, false])
+  assert.ok(inputs.every((input) => !/disabled/.test(input)))
+  assert.doesNotMatch(markup, /paypal|stripe/i)
+})
+
+test('5K: card option is greyed out only when the total is below the minimum', () => {
+  const choice = (props) => html(checkout.PaymentMethodChoice, { paymentsMode: 'live', paymentMethod: 'card_link', onSelect: () => {}, ...props })
+  const cardInput = (markup) => /<input[^>]*value="card_link"[^>]*>/.exec(markup)[0]
+
+  const below = choice({ orderTotalCents: 9999, cardLinkMinCents: 15000 })
+  assert.match(cardInput(below), /disabled=""/)
+  assert.doesNotMatch(cardInput(below), /checked=""/)
+  assert.match(below, /Cartão em até 3x a partir de R\$\s150,00/)
+  assert.match(below, /payment-method is-disabled/)
+
+  for (const props of [
+    { orderTotalCents: 15000, cardLinkMinCents: 15000 }, // equal: allowed
+    { orderTotalCents: 100, cardLinkMinCents: 0 }, // 0 = no minimum
+    { orderTotalCents: 100, cardLinkMinCents: null }, // minimum not loaded: the Worker decides
+    { orderTotalCents: null, cardLinkMinCents: 15000 }, // no shipping yet: total unknown
+  ]) {
+    const markup = choice(props)
+    assert.doesNotMatch(cardInput(markup), /disabled/, JSON.stringify(props))
+    assert.doesNotMatch(markup, /a partir de/)
+  }
+})
+
+test('5K: checkout button says "Finalizar pedido" for the card link and "Gerar Pix" for Pix', () => {
+  assert.equal(checkout.checkoutButtonLabel('card_link'), 'Finalizar pedido')
+  assert.equal(checkout.checkoutButtonLabel('pix'), 'Gerar Pix')
+  assert.equal(checkout.checkoutButtonLabel(null), 'Escolha como pagar')
+  assert.equal(checkout.checkoutButtonLabel('card_link', true), 'Preparando seu pedido…')
+})
+
+function cardLinkOrder(overrides = {}) {
+  return {
+    orderNumber: 'PB-0001',
+    paymentMethod: 'card_link',
+    paymentStatus: 'aguardando_link_cartao',
+    items: [{ name: 'Bolsa teste', unitPriceCents: 11000 }],
+    bagsSubtotalCents: 11000,
+    pixDiscountCents: 0,
+    shippingAmountCents: 2345,
+    totalCents: 13345,
+    cardLink: { whatsappUrl: 'https://wa.me/5527900000000?text=Ol%C3%A1!%20Fiz%20o%20pedido%20PB-0001' },
+    ...overrides,
+  }
+}
+
+test('5K: card link thank-you text, total, "para o WhatsApp informado no pedido" and the help button', () => {
+  const order = cardLinkOrder()
+  const markup = html(customerPages.CardLinkInstructions, { order })
+  assert.match(markup, /Pedido PB-0001 recebido!/)
+  assert.match(markup, /Você escolheu <strong>Cartão em até 3x sem juros<\/strong>/)
+  assert.match(markup, /link de pagamento seguro \(PagBank ou Ton\)<\/strong> para o WhatsApp informado no pedido/)
+  assert.match(markup, /Valor total: R\$\s133,45<\/strong> \(bolsas \+ frete\)/)
+  assert.match(markup, /Pague em até 24 horas depois de receber o link\./)
+  assert.match(markup, /reservada por até <strong>24 horas<\/strong>/)
+  assert.match(markup, /Depois que o pagamento for aprovado, confirmamos o seu pedido/)
+  assert.ok(markup.includes(`href="${order.cardLink.whatsappUrl}"`))
+  assert.match(markup, />Não recebeu o link\? Fale com a gente no WhatsApp<\/a>/)
+  // The customer's own phone is never shown.
+  assert.doesNotMatch(markup, /\(27\)\s?9/)
+
+  // No help link from the Worker (store WhatsApp missing): the text still shows, without the button.
+  const noHelp = html(customerPages.CardLinkInstructions, { order: cardLinkOrder({ cardLink: null }) })
+  assert.match(noHelp, /Pedido PB-0001 recebido!/)
+  assert.doesNotMatch(noHelp, /Não recebeu o link/)
+})
+
+test('5K: card_link order never shows Pix key, QR, "Pix copia e cola", "Desconto nas bolsas" or "Total no Pix"', () => {
+  const order = cardLinkOrder()
+  const pages = [
+    html(customerPages.CardLinkInstructions, { order }),
+    html(customerPages.OrderSummary, { order }),
+    html(checkout.PaymentMethodChoice, { paymentsMode: 'live', paymentMethod: 'card_link', onSelect: () => {} }),
+  ]
+  for (const markup of pages) {
+    assert.doesNotMatch(markup, /Chave Pix|QR Code|Pix copia e cola|Desconto nas bolsas|Total no Pix|Desconto Pix/)
+    assert.doesNotMatch(markup, /<img/)
+  }
+  // The Pix order summary still shows its discount.
+  assert.match(html(customerPages.OrderSummary, { order: { ...order, paymentMethod: 'pix', pixDiscountCents: 1100 } }), /Desconto nas bolsas/)
 })
 
 test('PAYMENTS_MODE off hides payment choices; loading state waits for the Worker', () => {

@@ -126,8 +126,28 @@ test('card payment text is hidden when cardEnabled is false and shown when true'
   assert.match(on, /Cartão de crédito em até 3x/)
 })
 
-test('the shipped storeInfo keeps cardEnabled false until Stripe is live', () => {
+test('the shipped storeInfo keeps cardEnabled false until the 5K hand check passes', () => {
   assert.equal(storeInfo.cardEnabled, false)
+})
+
+test('5K: footer card text, Termos and Privacidade mention the PagBank/Ton link; no Stripe; Trocas has no refund line', () => {
+  const footer = html(SiteFooter, { info: { ...storeInfo, cardEnabled: true } })
+  assert.ok(footer.includes('Cartão de crédito em até 3x sem juros (link seguro PagBank ou Ton, enviado pelo WhatsApp)'))
+
+  const page = (slug) => html(PolicyPage, { policy: policies.find((policy) => policy.slug === slug) })
+  const termos = page('termos')
+  assert.match(termos, /Pix ou com cartão de crédito em até 3x sem juros/)
+  assert.match(termos, /link de pagamento seguro \(PagBank ou Ton\) pelo WhatsApp/)
+  assert.match(termos, /reservada por até 24 horas/)
+  assert.match(termos, /confirmado depois que o pagamento é aprovado/)
+  assert.match(page('privacidade'), /usamos o seu número de WhatsApp para enviar o link de pagamento/)
+
+  const trocas = page('trocas')
+  assert.doesNotMatch(trocas, /reembolso|estorno|devolução do valor|PagBank|cartão/i)
+
+  for (const markup of [footer, html(SiteFooter, {}), ...policies.map((policy) => html(PolicyPage, { policy }))]) {
+    assert.doesNotMatch(markup, /stripe/i)
+  }
 })
 
 test('each policy page renders its title and is found by its URL', () => {

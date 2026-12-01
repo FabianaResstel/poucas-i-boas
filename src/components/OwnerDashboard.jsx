@@ -2,19 +2,25 @@ import { useEffect, useState } from 'react'
 import { formatPrice } from '../data/products.js'
 import {
   allowedActions,
+  amountForLink,
   cancelOrder,
-  confirmPix,
+  confirmPayment,
+  countByPaymentStatus,
   formatAddress,
   formatCents,
   loadOrders,
   markProductSold,
+  minCentsToField,
+  minFieldToCents,
   needsAttention,
   paymentMethodLabel,
   paymentStatusLabel,
   productSavePlan,
+  reservationExpired,
   setFulfillment,
   shippingLabel,
 } from '../data/admin-orders.js'
+import { buildCardLinkSendUrl } from '../data/card-link.js'
 import { LocalDevAdminBanner } from './LocalDevAdmin.jsx'
 import './owner-dashboard.css'
 
@@ -25,12 +31,65 @@ function formatDate(value) {
   return date.toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short', timeZone: 'America/Sao_Paulo' })
 }
 
+function customerWhatsappUrl(order) {
+  try {
+    return buildCardLinkSendUrl({
+      customerPhone: order.customerPhone,
+      customerName: order.customerName,
+      orderNumber: order.orderNumber,
+      totalCents: order.totalCents,
+    })
+  } catch {
+    return ''
+  }
+}
+
+// 5K: card link box (value for the PagBank/Ton link, copy, WhatsApp to the customer, reservation end).
+function CardLinkPanel({ order, now }) {
+  const [copied, setCopied] = useState(false)
+  const whatsappUrl = customerWhatsappUrl(order)
+  const reservedUntil = formatDate(order.reservationExpiresAt)
+
+  async function copyValue() {
+    try {
+      await navigator.clipboard.writeText(amountForLink(order.totalCents))
+      setCopied(true)
+    } catch {
+      setCopied(false)
+    }
+  }
+
+  return (
+    <div className="owner-card-link">
+      {reservationExpired(order, now) && (
+        <p className="owner-warning" role="alert">Reserva expirada — confira se a bolsa ainda está disponível antes de enviar o link.</p>
+      )}
+      <p className="owner-card-link-value">
+        <small>Valor para o link</small>
+        <strong>{formatCents(order.totalCents)}</strong>
+        <span>bolsas {formatCents(order.bagsSubtotalCents)} + frete {formatCents(order.shippingAmountCents)}</span>
+      </p>
+      {reservedUntil && <p className="owner-muted-note">Reservada até {reservedUntil}</p>}
+      <div className="owner-order-actions">
+        <button className="owner-secondary-button" type="button" onClick={copyValue}>{copied ? 'Valor copiado' : 'Copiar valor'}</button>
+        {whatsappUrl && (
+          <a className="owner-secondary-button" href={whatsappUrl} target="_blank" rel="noopener noreferrer">Abrir WhatsApp da cliente</a>
+        )}
+      </div>
+    </div>
+  )
+}
+
 // One order on the Pedidos page. Exported for the React tests.
-export function OrderCard({ order, busy = false, onConfirmPix, onCancel, onFulfillment }) {
+export function OrderCard({ order, busy = false, now = Date.now(), onConfirmPayment, onCancel, onFulfillment }) {
   const actions = allowedActions(order)
   const items = Array.isArray(order.items) ? order.items : []
   const address = formatAddress(order.shippingAddress)
   const statusClass = `owner-pay-status is-${order.paymentStatus}`
+  const canConfirm = actions.confirmPix || actions.confirmCardLink
+  let confirmLabel = ''
+  if (actions.confirmPix) confirmLabel = actions.latePix ? 'Confirmar Pix (atrasado)' : 'Confirmar Pix'
+  if (actions.confirmCardLink) confirmLabel = actions.lateCardLink ? 'Confirmar pagamento (atrasado)' : 'Confirmar pagamento'
   return (
     <article className="owner-panel owner-order" data-order-id={order.id}>
       <div className="owner-order-heading">
@@ -63,13 +122,15 @@ export function OrderCard({ order, busy = false, onConfirmPix, onCancel, onFulfi
         {address && <span>{address}</span>}
       </div>
 
+      {actions.confirmCardLink && <CardLinkPanel order={order} now={now} />}
+
       <div className="owner-order-bottom">
         <span><small>Pagamento</small><strong className={statusClass}>{paymentStatusLabel(order.paymentStatus)}</strong></span>
-        {(actions.confirmPix || actions.cancel) && (
+        {(canConfirm || actions.cancel) && (
           <div className="owner-order-actions">
-            {actions.confirmPix && (
-              <button className="owner-primary-button" type="button" disabled={busy} onClick={() => onConfirmPix?.(order)}>
-                {actions.latePix ? 'Confirmar Pix (atrasado)' : 'Confirmar Pix'}
+            {canConfirm && (
+              <button className="owner-primary-button" type="button" disabled={busy} onClick={() => onConfirmPayment?.(order)}>
+                {confirmLabel}
               </button>
             )}
             {actions.cancel && (
@@ -96,6 +157,19 @@ export function OrderCard({ order, busy = false, onConfirmPix, onCancel, onFulfi
   )
 }
 
+// Configurações → minimum order value for "Cartão em até 3x". Exported for the React tests.
+export function CardLinkMinSetting({ value, onChange }) {
+  return (
+    <>
+      <h2>Cartão em até 3x sem juros</h2>
+      <div className="owner-form-grid">
+        <label>Valor mínimo para cartão em 3x (R$)<input type="number" min="0" step="0.01" value={value} onChange={(event) => onChange?.(event.target.value)} /></label>
+        <span className="owner-settings-hint">0 = sem valor mínimo. Vale para bolsas + frete.</span>
+      </div>
+    </>
+  )
+}
+
 // "Precisa de atenção" on the overview. Exported for the React tests.
 export function AttentionList({ orders, ordersError = '', onOpenOrders }) {
   const waiting = needsAttention(orders)
@@ -109,12 +183,16 @@ export function AttentionList({ orders, ordersError = '', onOpenOrders }) {
       ) : waiting.length ? waiting.map((order) => (
         <div className="owner-task" key={order.id}>
           <span className="owner-task-dot" aria-hidden="true">•</span>
-          <span><strong>{order.orderNumber} · Aguardando Pix</strong><small>{order.customerName} · {formatCents(order.totalCents)}. Confira o comprovante e confirme o Pix.</small></span>
+          {order.paymentStatus === 'aguardando_link_cartao' ? (
+            <span><strong>{order.orderNumber} · Aguardando cartão (link)</strong><small>{order.customerName} · {formatCents(order.totalCents)}. Envie o link de pagamento e confirme quando for aprovado.</small></span>
+          ) : (
+            <span><strong>{order.orderNumber} · Aguardando Pix</strong><small>{order.customerName} · {formatCents(order.totalCents)}. Confira o comprovante e confirme o Pix.</small></span>
+          )}
         </div>
       )) : (
         <div className="owner-task">
           <span className="owner-task-dot" aria-hidden="true">•</span>
-          <span><strong>Nenhum pedido para revisar</strong><small>Pedidos Pix aguardando confirmação aparecem aqui.</small></span>
+          <span><strong>Nenhum pedido para revisar</strong><small>Pedidos aguardando Pix ou cartão (link) aparecem aqui.</small></span>
         </div>
       )}
       <button type="button" className="owner-text-button owner-task-link" onClick={onOpenOrders}>Abrir pedidos</button>
@@ -189,6 +267,8 @@ function OwnerDashboard({ onSignOut, localMode = false }) {
   const [products, setProducts] = useState([])
   const [orders, setOrders] = useState([])
   const [settings, setSettings] = useState(null)
+  // 5K: "Valor mínimo para cartão em 3x" typed in reais (saved as centavos).
+  const [cardLinkMinText, setCardLinkMinText] = useState('0')
   const [editor, setEditor] = useState(null)
   const [materialText, setMaterialText] = useState('')
   const [notice, setNotice] = useState('')
@@ -229,6 +309,7 @@ function OwnerDashboard({ onSignOut, localMode = false }) {
       const savedSettings = await settingsResponse.json()
       setProducts(savedProducts)
       setSettings(savedSettings)
+      setCardLinkMinText(minCentsToField(savedSettings.cardLinkMinCents))
       setDataStatus('ready')
     } catch (error) {
       setDataError(error.message || 'Não foi possível conectar ao banco de dados.')
@@ -252,7 +333,8 @@ function OwnerDashboard({ onSignOut, localMode = false }) {
 
   const availableCount = products.filter((product) => product.status === 'available').length
   const soldCount = products.filter((product) => product.status === 'sold').length
-  const pendingCount = needsAttention(orders).length
+  const pendingPixCount = countByPaymentStatus(orders, 'aguardando_pix')
+  const pendingCardLinkCount = countByPaymentStatus(orders, 'aguardando_link_cartao')
 
   async function runAction(key, work) {
     if (pendingAction) return
@@ -267,16 +349,27 @@ function OwnerDashboard({ onSignOut, localMode = false }) {
     }
   }
 
-  function handleConfirmPix(order) {
+  // Pix and card link both use the shared `confirm_payment` action.
+  function handleConfirmPayment(order) {
     const actions = allowedActions(order)
-    const question = actions.latePix
-      ? `O prazo do Pix do pedido ${order.orderNumber} já venceu. Confirmar o pagamento mesmo assim? Só confirme se o Pix de ${formatCents(order.totalCents)} chegou na sua conta.`
-      : `Confirmar que o Pix de ${formatCents(order.totalCents)} do pedido ${order.orderNumber} chegou na sua conta?`
+    const total = formatCents(order.totalCents)
+    let question
+    if (actions.confirmCardLink) {
+      question = actions.lateCardLink
+        ? `A reserva do pedido ${order.orderNumber} já venceu. Confirmar o pagamento mesmo assim? Só confirme se o pagamento de ${total} pelo link do cartão foi aprovado.`
+        : `Confirmar que o pagamento de ${total} do pedido ${order.orderNumber} pelo link do cartão foi aprovado?`
+    } else {
+      question = actions.latePix
+        ? `O prazo do Pix do pedido ${order.orderNumber} já venceu. Confirmar o pagamento mesmo assim? Só confirme se o Pix de ${total} chegou na sua conta.`
+        : `Confirmar que o Pix de ${total} do pedido ${order.orderNumber} chegou na sua conta?`
+    }
     if (!window.confirm(question)) return
     runAction(`order:${order.id}`, async () => {
-      await confirmPix(order.id)
+      await confirmPayment(order.id)
       await reloadProductsAndOrders()
-      setNotice(`Pix do pedido ${order.orderNumber} confirmado. A bolsa foi marcada como vendida.`)
+      setNotice(actions.confirmCardLink
+        ? `Pagamento do pedido ${order.orderNumber} confirmado. A bolsa foi marcada como vendida.`
+        : `Pix do pedido ${order.orderNumber} confirmado. A bolsa foi marcada como vendida.`)
     })
   }
 
@@ -415,15 +508,21 @@ function OwnerDashboard({ onSignOut, localMode = false }) {
 
   async function saveSettings(event) {
     event.preventDefault()
+    const cardLinkMinCents = minFieldToCents(cardLinkMinText)
+    if (cardLinkMinCents === null) {
+      setNotice('Confira o valor mínimo para cartão em 3x. Use 0 para não ter mínimo.')
+      return
+    }
     try {
       const response = await fetch('/api/settings', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(settings),
+        body: JSON.stringify({ ...settings, cardLinkMinCents }),
       })
       const saved = await response.json()
       if (!response.ok) throw new Error(saved.error || 'Não foi possível salvar as configurações.')
       setSettings(saved)
+      setCardLinkMinText(minCentsToField(saved.cardLinkMinCents))
       setNotice('Configurações salvas no banco de dados.')
     } catch (error) {
       setNotice(error.message || 'Não foi possível salvar as configurações. Tente novamente.')
@@ -566,7 +665,8 @@ function OwnerDashboard({ onSignOut, localMode = false }) {
                 <div className="owner-stat-grid">
                   <div className="owner-stat"><span>Bolsas cadastradas</span><strong>{products.length}</strong><small>Catálogo atual</small></div>
                   <div className="owner-stat"><span>Disponíveis</span><strong>{availableCount}</strong><small>Podem ser compradas</small></div>
-                  <div className="owner-stat"><span>Aguardando Pix</span><strong>{pendingCount}</strong><small>Pedidos aguardando confirmação</small></div>
+                  <div className="owner-stat"><span>Aguardando Pix</span><strong>{pendingPixCount}</strong><small>Pedidos aguardando confirmação</small></div>
+                  <div className="owner-stat"><span>Aguardando cartão (link)</span><strong>{pendingCardLinkCount}</strong><small>Enviar link e confirmar pagamento</small></div>
                 </div>
 
                 <div className="owner-content-grid">
@@ -659,7 +759,7 @@ function OwnerDashboard({ onSignOut, localMode = false }) {
                     key={order.id}
                     order={order}
                     busy={Boolean(pendingAction)}
-                    onConfirmPix={handleConfirmPix}
+                    onConfirmPayment={handleConfirmPayment}
                     onCancel={handleCancelOrder}
                     onFulfillment={handleFulfillment}
                   />
@@ -676,6 +776,7 @@ function OwnerDashboard({ onSignOut, localMode = false }) {
                   <label>Nome que aparece ao pagador<input value={settings.pixRecipient} onChange={(event) => setSettings({ ...settings, pixRecipient: event.target.value })} placeholder="Nome da titular da chave" /></label>
                   <label>Cidade para o QR Code Pix<input value={settings.pixCity} onChange={(event) => setSettings({ ...settings, pixCity: event.target.value })} /></label>
                   <label>WhatsApp da loja<input type="tel" value={settings.sellerWhatsapp} onChange={(event) => setSettings({ ...settings, sellerWhatsapp: event.target.value })} placeholder="DDD e número com código do país" /></label>
+                  <CardLinkMinSetting value={cardLinkMinText} onChange={setCardLinkMinText} />
                   <h2>Envio</h2>
                   <label>CEP de origem<input value={settings.originCep} onChange={(event) => setSettings({ ...settings, originCep: event.target.value })} /></label>
                   <div className="owner-form-grid owner-dimensions"><label>Comprimento (cm)<input type="number" value={settings.boxLength} onChange={(event) => setSettings({ ...settings, boxLength: event.target.value })} /></label><label>Largura (cm)<input type="number" value={settings.boxWidth} onChange={(event) => setSettings({ ...settings, boxWidth: event.target.value })} /></label><label>Altura (cm)<input type="number" value={settings.boxHeight} onChange={(event) => setSettings({ ...settings, boxHeight: event.target.value })} /></label></div>

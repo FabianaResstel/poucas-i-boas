@@ -28,6 +28,7 @@ function OrderStatus({ order }) {
   const labels = {
     aguardando_pix: 'Aguardando confirmação do Pix',
     aguardando_cartao: 'Aguardando pagamento com cartão',
+    aguardando_link_cartao: 'Aguardando pagamento pelo link do cartão',
     pago: 'Pagamento confirmado',
     expirado: 'Prazo de pagamento encerrado',
     cancelado: 'Pedido cancelado',
@@ -98,6 +99,34 @@ export function PixInstructions({ order }) {
   )
 }
 
+// 5K: card link waiting box. Never shows Pix data (no key, QR, copy-and-paste code or discount).
+// The customer's phone is never shown or stored here ("para o WhatsApp informado no pedido").
+export function CardLinkInstructions({ order }) {
+  if (!order) return null
+  const helpUrl = order.cardLink?.whatsappUrl
+  return (
+    <div className="card-link-instructions">
+      <p><strong>Pedido {order.orderNumber} recebido!</strong></p>
+      <p>Você escolheu <strong>Cartão em até 3x sem juros</strong>.</p>
+      <p>Em breve vamos enviar o <strong>link de pagamento seguro (PagBank ou Ton)</strong> para o WhatsApp informado no pedido. Você pode parcelar em até 3x sem juros.</p>
+      <p><strong>Valor total: {money(order.totalCents)}</strong> (bolsas + frete)</p>
+      <p>Pague em até 24 horas depois de receber o link.</p>
+      <p>Sua bolsa fica reservada por até <strong>24 horas</strong> enquanto você conclui o pagamento.</p>
+      <p>Depois que o pagamento for aprovado, confirmamos o seu pedido e começamos a preparar o envio.</p>
+      {helpUrl && (
+        <a className="primary-action pix-whatsapp-button" href={helpUrl} target="_blank" rel="noopener noreferrer">Não recebeu o link? Fale com a gente no WhatsApp</a>
+      )}
+    </div>
+  )
+}
+
+function cardLinkSource(order, details) {
+  // Prefer the Worker's latest help link; fall back to the copy saved when the order was created.
+  if (order?.cardLink?.whatsappUrl) return order
+  if (details?.cardLink?.whatsappUrl) return { ...order, cardLink: details.cardLink }
+  return order
+}
+
 function usePolledOrder(orderId, accessToken, enabled = true) {
   const [order, setOrder] = useState(null)
   const [error, setError] = useState('')
@@ -120,6 +149,20 @@ function usePolledOrder(orderId, accessToken, enabled = true) {
   return { order, error }
 }
 
+// Order summary on /pedido. "Desconto nas bolsas" only when there is a discount (Pix only).
+export function OrderSummary({ order }) {
+  if (!order) return null
+  return (
+    <div className="customer-order-summary">
+      <h2>Resumo do pedido</h2>
+      {(order.items ?? []).map((item, index) => <p key={`${item.name}-${index}`}>{item.name} <strong>{money(item.unitPriceCents)}</strong></p>)}
+      {order.pixDiscountCents > 0 && <p>Desconto nas bolsas <strong>−{money(order.pixDiscountCents)}</strong></p>}
+      <p>Frete <strong>{money(order.shippingAmountCents)}</strong></p>
+      <p className="checkout-order-total">Total <strong>{money(order.totalCents)}</strong></p>
+    </div>
+  )
+}
+
 export function CustomerOrderPage({ orderId, onShop }) {
   const credential = useOrderCredential(orderId)
   const { order, error } = usePolledOrder(orderId, credential?.accessToken)
@@ -130,14 +173,9 @@ export function CustomerOrderPage({ orderId, onShop }) {
       {error && <p className="checkout-form-error" role="alert">{error}</p>}
       {!order && !error && <p role="status">Carregando o pedido…</p>}
       <OrderStatus order={order} />
-      {order && <div className="customer-order-summary">
-        <h2>Resumo do pedido</h2>
-        {order.items.map((item, index) => <p key={`${item.name}-${index}`}>{item.name} <strong>{money(item.unitPriceCents)}</strong></p>)}
-        <p>Desconto nas bolsas <strong>−{money(order.pixDiscountCents)}</strong></p>
-        <p>Frete <strong>{money(order.shippingAmountCents)}</strong></p>
-        <p className="checkout-order-total">Total <strong>{money(order.totalCents)}</strong></p>
-      </div>}
+      <OrderSummary order={order} />
       {order?.paymentMethod === 'pix' && order.paymentStatus === 'aguardando_pix' && <PixInstructions order={pixSource(order, details)} />}
+      {order?.paymentMethod === 'card_link' && order.paymentStatus === 'aguardando_link_cartao' && <CardLinkInstructions order={cardLinkSource(order, details)} />}
       <button className="checkout-continue-link" type="button" onClick={onShop}>Voltar para a loja</button>
     </CustomerPageShell>
   )

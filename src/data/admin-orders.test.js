@@ -3,13 +3,18 @@ import { test } from 'node:test'
 import {
   allowedActions,
   cancelOrder,
-  confirmPix,
+  amountForLink,
+  confirmPayment,
+  countByPaymentStatus,
   formatAddress,
   formatCents,
   loadOrders,
   markProductSold,
+  minCentsToField,
+  minFieldToCents,
   needsAttention,
   productSavePlan,
+  reservationExpired,
   setFulfillment,
 } from './admin-orders.js'
 
@@ -111,9 +116,9 @@ test('loadOrders calls GET /api/admin/orders and returns the list', async () => 
   assert.equal(calls[0].options.method, undefined)
 })
 
-test('confirmPix, cancelOrder and setFulfillment POST the right action body', async () => {
+test('confirmPayment, cancelOrder and setFulfillment POST the right action body', async () => {
   const cases = [
-    [(fetchImpl) => confirmPix('o1', { fetchImpl }), { action: 'confirm_pix', orderId: 'o1' }],
+    [(fetchImpl) => confirmPayment('o1', { fetchImpl }), { action: 'confirm_payment', orderId: 'o1' }],
     [(fetchImpl) => cancelOrder('o1', { fetchImpl }), { action: 'cancel', orderId: 'o1' }],
     [(fetchImpl) => setFulfillment('o1', 'Enviado', { fetchImpl }), { action: 'fulfillment', orderId: 'o1', orderStatus: 'Enviado' }],
   ]
@@ -144,9 +149,9 @@ test('server error text (Portuguese) is passed to the dashboard', async () => {
     return true
   })
   const late = fakeFetch(409, { error: 'Bolsa não está mais disponível – devolva o Pix ao cliente' })
-  await assert.rejects(confirmPix('o1', { fetchImpl: late.impl }), /devolva o Pix ao cliente/)
+  await assert.rejects(confirmPayment('o1', { fetchImpl: late.impl }), /devolva o Pix ao cliente/)
   const down = fakeFetch(503, { error: 'Não foi possível confirmar a disponibilidade agora.' })
-  await assert.rejects(confirmPix('o1', { fetchImpl: down.impl }), /disponibilidade agora/)
+  await assert.rejects(confirmPayment('o1', { fetchImpl: down.impl }), /disponibilidade agora/)
 })
 
 test('missing error text or no connection gives a Portuguese fallback', async () => {
@@ -165,4 +170,62 @@ test('productSavePlan: Editar → Vendida saves with the old status, then mark-s
   assert.deepEqual(productSavePlan(bag, 'sold'), { body: bag, thenMarkSold: false })
   const available = { ...bag, status: 'available' }
   assert.deepEqual(productSavePlan(available, 'available'), { body: available, thenMarkSold: false })
+})
+
+test('5K: card_link waiting gets Confirmar pagamento + Cancelar; expired gets only the late confirm', () => {
+  const waiting = allowedActions(order('card_link', 'aguardando_link_cartao', 'Aguardando pagamento'))
+  assert.equal(waiting.confirmCardLink, true)
+  assert.equal(waiting.lateCardLink, false)
+  assert.equal(waiting.confirmPix, false)
+  assert.equal(waiting.cancel, true)
+  assert.equal(waiting.canChangeFulfillment, false)
+  const expired = allowedActions(order('card_link', 'expirado', 'Cancelado'))
+  assert.equal(expired.confirmCardLink, true)
+  assert.equal(expired.lateCardLink, true)
+  assert.equal(expired.cancel, false)
+  for (const status of ['pago', 'cancelado']) {
+    const closed = allowedActions(order('card_link', status, status === 'pago' ? 'Em preparação' : 'Cancelado'))
+    assert.equal(closed.confirmCardLink, false)
+    assert.equal(closed.cancel, false)
+  }
+  // Pix keeps its own buttons; the Stripe card still gets none.
+  assert.equal(allowedActions(order('pix', 'aguardando_pix', 'Aguardando pagamento')).confirmCardLink, false)
+  assert.equal(allowedActions(order('card', 'aguardando_cartao', 'Aguardando pagamento')).cancel, false)
+})
+
+test('5K: Precisa de atenção and the counts include aguardando_link_cartao', () => {
+  const orders = [
+    order('pix', 'aguardando_pix', 'Aguardando pagamento'),
+    order('card_link', 'aguardando_link_cartao', 'Aguardando pagamento'),
+    order('card_link', 'aguardando_link_cartao', 'Aguardando pagamento'),
+    order('card_link', 'pago', 'Em preparação'),
+  ]
+  assert.equal(needsAttention(orders).length, 3)
+  assert.equal(countByPaymentStatus(orders, 'aguardando_pix'), 1)
+  assert.equal(countByPaymentStatus(orders, 'aguardando_link_cartao'), 2)
+})
+
+test('5K: reservationExpired only for card_link orders that are expired or past the end time', () => {
+  const now = Date.parse('2026-12-02T14:30:00.000Z')
+  const cardLink = (paymentStatus, reservationExpiresAt) => ({ paymentMethod: 'card_link', paymentStatus, reservationExpiresAt })
+  assert.equal(reservationExpired(cardLink('expirado', null), now), true)
+  assert.equal(reservationExpired(cardLink('aguardando_link_cartao', '2026-12-02T14:29:59.000Z'), now), true)
+  assert.equal(reservationExpired(cardLink('aguardando_link_cartao', '2026-12-02T18:00:00.000Z'), now), false)
+  assert.equal(reservationExpired(cardLink('aguardando_link_cartao', null), now), false)
+  assert.equal(reservationExpired(cardLink('pago', '2026-12-01T00:00:00.000Z'), now), false)
+  assert.equal(reservationExpired({ paymentMethod: 'pix', paymentStatus: 'expirado' }, now), false)
+})
+
+test('5K: Copiar valor copies just the number; minimum field reais <-> centavos', () => {
+  assert.equal(amountForLink(12345), '123,45')
+  assert.equal(amountForLink(150000), '1500,00')
+  assert.equal(minCentsToField(0), '0')
+  assert.equal(minCentsToField(15000), '150.00')
+  assert.equal(minFieldToCents(''), 0)
+  assert.equal(minFieldToCents('0'), 0)
+  assert.equal(minFieldToCents('150'), 15000)
+  assert.equal(minFieldToCents('150,5'), 15050)
+  assert.equal(minFieldToCents('99.99'), 9999)
+  assert.equal(minFieldToCents('-1'), null)
+  assert.equal(minFieldToCents('abc'), null)
 })

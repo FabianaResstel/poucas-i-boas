@@ -1,14 +1,19 @@
 import { useEffect, useRef, useState } from 'react'
 import { formatPrice } from '../data/products.js'
 import { getUniqueCartItems } from '../data/cart.js'
-import { calculateCheckoutTotal, cartContentsChanged, getEmptyCheckoutMessage, shouldShowCheckoutDetails } from '../data/checkout.js'
+import { calculateCheckoutTotal, cardLinkBelowMinimum, cartContentsChanged, getEmptyCheckoutMessage, shouldShowCheckoutDetails } from '../data/checkout.js'
 import { calculatePixAmounts } from '../data/pix.js'
 import { saveCustomerOrder, customerOrderUrl } from '../data/customer-orders.js'
 
+// 5K: Pix + manual card link. The Stripe card ('card') is switched off in the Worker.
 const paymentMethods = [
-  { id: 'card', label: 'Cartão', description: 'Pague com cartão pelo ambiente seguro do Stripe.' },
   { id: 'pix', label: 'Pix', description: 'Ganhe 10% de desconto nas bolsas.' },
+  { id: 'card_link', label: 'Cartão em até 3x sem juros', description: 'Parcele em até 3x sem juros. Enviamos o link de pagamento seguro (PagBank ou Ton) pelo WhatsApp.' },
 ]
+
+function formatCentsBrl(cents) {
+  return formatPrice(cents / 100)
+}
 
 const shippingApiUrl = import.meta.env.DEV
   ? 'http://localhost:8787'
@@ -18,31 +23,44 @@ export function PaymentsModeBanner({ mode }) {
   return mode === 'test' ? <p className="payments-test-banner" role="status">MODO TESTE</p> : null
 }
 
-export function PaymentMethodChoice({ paymentsMode, paymentMethod, onSelect }) {
+export function PaymentMethodChoice({ paymentsMode, paymentMethod, onSelect, orderTotalCents = null, cardLinkMinCents = null }) {
   if (paymentsMode === 'off') return <p className="checkout-form-help" role="status">Pagamentos indisponíveis no momento.</p>
   if (!paymentsMode) return <p className="checkout-form-help" role="status">Verificando formas de pagamento…</p>
+  const cardLinkDisabled = cardLinkBelowMinimum(orderTotalCents, cardLinkMinCents)
   return (
     <div className="payment-method-list">
-      {paymentMethods.map((method) => (
-        <label
-          className={`payment-method${paymentMethod === method.id ? ' is-selected' : ''}`}
-          key={method.id}
-        >
-          <input
-            type="radio"
-            name="payment-method"
-            value={method.id}
-            checked={paymentMethod === method.id}
-            onChange={() => onSelect(method.id)}
-          />
-          <span>
-            <strong>{method.label}</strong>
-            <small>{method.description}</small>
-          </span>
-        </label>
-      ))}
+      {paymentMethods.map((method) => {
+        const disabled = method.id === 'card_link' && cardLinkDisabled
+        const selected = paymentMethod === method.id && !disabled
+        return (
+          <label
+            className={`payment-method${selected ? ' is-selected' : ''}${disabled ? ' is-disabled' : ''}`}
+            key={method.id}
+          >
+            <input
+              type="radio"
+              name="payment-method"
+              value={method.id}
+              checked={selected}
+              disabled={disabled}
+              onChange={() => onSelect(method.id)}
+            />
+            <span>
+              <strong>{method.label}</strong>
+              <small>{disabled ? `Cartão em até 3x a partir de ${formatCentsBrl(cardLinkMinCents)}` : method.description}</small>
+            </span>
+          </label>
+        )
+      })}
     </div>
   )
+}
+
+export function checkoutButtonLabel(paymentMethod, isSubmitting = false) {
+  if (isSubmitting) return 'Preparando seu pedido…'
+  if (paymentMethod === 'pix') return 'Gerar Pix'
+  if (paymentMethod === 'card_link') return 'Finalizar pedido'
+  return 'Escolha como pagar'
 }
 
 function formatCep(value) {
@@ -77,6 +95,28 @@ function CheckoutPage({ items, customerId, reservationCountdown, reservationExpi
   const bagsSubtotalCents = Math.round(subtotal * 100)
   const shippingCents = selectedOption ? Math.round((selectedOption.free ? 0 : selectedOption.price) * 100) : 0
   const pixAmounts = selectedOption ? calculatePixAmounts(bagsSubtotalCents, shippingCents) : null
+  const [cardLinkMinCents, setCardLinkMinCents] = useState(null)
+  // Order total for the card link minimum: bags + shipping, known only after a shipping choice.
+  const orderTotalCents = selectedOption ? bagsSubtotalCents + shippingCents : null
+  const cardLinkDisabled = cardLinkBelowMinimum(orderTotalCents, cardLinkMinCents)
+
+  // 5K: minimum order value for "Cartão em até 3x" (store setting, 0 = no minimum).
+  // If it can't be loaded, the card option is not greyed out and the Worker decides.
+  useEffect(() => {
+    let active = true
+    fetch('/api/settings')
+      .then((response) => (response.ok ? response.json() : null))
+      .then((settings) => {
+        const value = Number(settings?.cardLinkMinCents)
+        if (active && Number.isSafeInteger(value) && value >= 0) setCardLinkMinCents(value)
+      })
+      .catch(() => {})
+    return () => { active = false }
+  }, [])
+
+  useEffect(() => {
+    if (cardLinkDisabled && paymentMethod === 'card_link') setPaymentMethod(null)
+  }, [cardLinkDisabled, paymentMethod])
 
   useEffect(() => {
     let active = true
@@ -215,11 +255,8 @@ function CheckoutPage({ items, customerId, reservationCountdown, reservationExpi
         if (response.status === 409) onReservationInvalid?.()
         throw new Error(order?.error || 'Não foi possível criar o pedido. Confira sua reserva e tente novamente.')
       }
-      saveCustomerOrder(order.orderId, order.customerAccessToken, paymentMethod === 'pix' ? order : null)
-      if (paymentMethod === 'card' && typeof order.checkoutUrl === 'string') {
-        window.location.assign(order.checkoutUrl)
-        return
-      }
+      // Saves only the Worker reply (no customer phone, name or address).
+      saveCustomerOrder(order.orderId, order.customerAccessToken, ['pix', 'card_link'].includes(paymentMethod) ? order : null)
       window.history.pushState({}, '', customerOrderUrl(order.orderId, order.customerAccessToken))
       window.dispatchEvent(new PopStateEvent('popstate'))
     } catch (error) {
@@ -384,7 +421,13 @@ function CheckoutPage({ items, customerId, reservationCountdown, reservationExpi
 
           <section className="checkout-panel" aria-labelledby="payment-title">
             <h2 id="payment-title">Forma de pagamento</h2>
-            <PaymentMethodChoice paymentsMode={paymentsMode} paymentMethod={paymentMethod} onSelect={setPaymentMethod} />
+            <PaymentMethodChoice
+              paymentsMode={paymentsMode}
+              paymentMethod={paymentMethod}
+              onSelect={setPaymentMethod}
+              orderTotalCents={orderTotalCents}
+              cardLinkMinCents={cardLinkMinCents}
+            />
 
             {paymentMethod === 'pix' && (
               <div className="payment-preview pix-preview" role="status">
@@ -435,7 +478,7 @@ function CheckoutPage({ items, customerId, reservationCountdown, reservationExpi
           {total !== null && <p className="checkout-total checkout-order-total"><span>Total{paymentMethod === 'pix' ? ' no Pix' : ''}</span><strong>{formatPrice(paymentMethod === 'pix' && pixAmounts ? pixAmounts.totalCents / 100 : total)}</strong></p>}
           {paymentsMode && paymentsMode !== 'off' && (
             <button className="primary-action checkout-placeholder" type="button" onClick={handlePayment} disabled={isSubmitting || !paymentMethod || !selectedOption || !customerId}>
-              {isSubmitting ? 'Preparando seu pedido…' : paymentMethod === 'card' ? 'Pagar com cartão' : paymentMethod === 'pix' ? 'Gerar Pix' : 'Escolha como pagar'}
+              {checkoutButtonLabel(paymentMethod, isSubmitting)}
             </button>
           )}
           <button className="checkout-continue-link" type="button" onClick={onContinueShopping}>

@@ -20,11 +20,11 @@ export const storeInfo = {
     handle: '@poucasiboasbolsas',
     url: 'https://instagram.com/poucasiboasbolsas',
   },
-  // Keep false until Stripe is live. When false, only Pix shows in the footer.
+  // Keep false until the 5K hand check passes. Then set true. When false, only Pix shows in the footer.
   cardEnabled: false,
   payments: {
     pix: 'Pix',
-    card: 'Cartão de crédito em até 3x',
+    card: 'Cartão de crédito em até 3x sem juros (link seguro PagBank ou Ton, enviado pelo WhatsApp)',
   },
   developer: {
     name: 'Fabiana Resstel',
@@ -132,6 +132,7 @@ export const policies = [
         heading: 'Reserva e pagamento',
         paragraphs: [
           'Ao adicionar uma bolsa ao carrinho, ela fica reservada para você por um tempo limitado. O pedido só é confirmado depois que o pagamento é aprovado.',
+          'Você pode pagar com Pix ou com cartão de crédito em até 3x sem juros. No cartão, enviamos um link de pagamento seguro (PagBank ou Ton) pelo WhatsApp. Depois de finalizar o pedido, a bolsa fica reservada por até 24 horas, e o pedido é confirmado depois que o pagamento é aprovado.',
         ],
       },
       {
@@ -163,6 +164,7 @@ export const policies = [
         heading: 'Como usamos os seus dados',
         paragraphs: [
           'Usamos os seus dados somente para processar o pagamento, enviar a sua bolsa e falar com você sobre o pedido. Compartilhamos o necessário apenas com quem faz parte da compra, como os Correios e o meio de pagamento.',
+          'Se você escolher pagar com cartão, usamos o seu número de WhatsApp para enviar o link de pagamento.',
         ],
       },
       {
