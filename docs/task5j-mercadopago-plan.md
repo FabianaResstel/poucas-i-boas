@@ -1,3 +1,5 @@
+ON HOLD — replaced by task 5K (manual card link).
+
 # Task 5J — Mercado Pago card payments (plan)
 
 Created: 2026-11-30. Status: planned, nothing built yet.
