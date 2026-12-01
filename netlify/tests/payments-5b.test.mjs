@@ -157,3 +157,118 @@ test('Netlify orders migration allocates unique sequential identity numbers on l
     await pool.end()
   }
 })
+
+async function openLocalPool(t) {
+  let state
+  try {
+    state = JSON.parse(await readFile(path.resolve('.netlify/state.json'), 'utf8'))
+  } catch {
+    t.skip('No local Netlify database state is available.')
+    return null
+  }
+  const connectionString = process.env.NETLIFY_DB_URL ?? state.dbConnectionString
+  let databaseUrl
+  try {
+    databaseUrl = new URL(connectionString)
+  } catch {
+    t.skip('No valid local Netlify database connection is available.')
+    return null
+  }
+  if (!['localhost', '127.0.0.1', '::1'].includes(databaseUrl.hostname)) {
+    t.skip('Safety check: refusing to connect anywhere except a local database.')
+    return null
+  }
+  const pool = new pg.Pool({ connectionString })
+  try {
+    await pool.query('SELECT 1')
+  } catch {
+    await pool.end()
+    t.skip('The localhost database is not running.')
+    return null
+  }
+  return pool
+}
+
+const insertTestOrder = (pool, id, { method, status, discount = 0 }) => pool.query(`
+  INSERT INTO orders (
+    id, customer_name, customer_email, customer_phone, shipping_address,
+    shipping_option, shipping_amount_cents, bags_subtotal_cents,
+    pix_discount_cents, total_cents, payment_method, payment_status,
+    order_status, items
+  ) VALUES ($1, 'Local test', 'local@example.invalid', '0000000000', '{}',
+    'PAC', 1000, 5000, $2, $3, $4, $5, 'Aguardando pagamento', '[]')
+  RETURNING payment_method, payment_status, total_cents
+`, [id, discount, 5000 - discount + 1000, method, status])
+
+test('5K migration: card_link method, aguardando_link_cartao status and card_link_min_cents on local PostgreSQL', async (t) => {
+  const pool = await openLocalPool(t)
+  if (!pool) return
+  const ids = []
+  const newId = () => {
+    const id = crypto.randomUUID()
+    ids.push(id)
+    return id
+  }
+  let previousMin
+  try {
+    // New method + new status are accepted; total = bags + shipping, no discount.
+    const { rows } = await insertTestOrder(pool, newId(), {
+      method: 'card_link', status: 'aguardando_link_cartao',
+    })
+    assert.deepEqual(
+      { method: rows[0].payment_method, status: rows[0].payment_status, total: Number(rows[0].total_cents) },
+      { method: 'card_link', status: 'aguardando_link_cartao', total: 6000 },
+    )
+
+    // Reused statuses still work for card_link.
+    for (const status of ['pago', 'expirado', 'cancelado']) {
+      await insertTestOrder(pool, newId(), { method: 'card_link', status })
+    }
+
+    // Old pix / card orders are still valid.
+    await insertTestOrder(pool, newId(), { method: 'pix', status: 'aguardando_pix', discount: 500 })
+    await insertTestOrder(pool, newId(), { method: 'card', status: 'aguardando_cartao' })
+
+    // Unknown method / status are still refused.
+    await assert.rejects(
+      insertTestOrder(pool, crypto.randomUUID(), { method: 'boleto', status: 'aguardando_link_cartao' }),
+      /orders_payment_method_check/,
+    )
+    await assert.rejects(
+      insertTestOrder(pool, crypto.randomUUID(), { method: 'card_link', status: 'aguardando_boleto' }),
+      /orders_payment_status_check/,
+    )
+
+    // card_link_min_cents: exists, defaults to 0, refuses negatives.
+    const { rows: columnRows } = await pool.query(`
+      SELECT column_default, is_nullable, data_type
+      FROM information_schema.columns
+      WHERE table_name = 'store_settings' AND column_name = 'card_link_min_cents'
+    `)
+    assert.equal(columnRows.length, 1)
+    assert.equal(columnRows[0].data_type, 'bigint')
+    assert.equal(columnRows[0].is_nullable, 'NO')
+    assert.equal(columnRows[0].column_default, '0')
+
+    const { rows: settingsRows } = await pool.query(
+      'SELECT card_link_min_cents FROM store_settings WHERE id = 1',
+    )
+    assert.equal(settingsRows.length, 1)
+    previousMin = settingsRows[0].card_link_min_cents
+    await assert.rejects(
+      pool.query('UPDATE store_settings SET card_link_min_cents = -1 WHERE id = 1'),
+      /check constraint/,
+    )
+    await pool.query('UPDATE store_settings SET card_link_min_cents = 15000 WHERE id = 1')
+    const { rows: updated } = await pool.query(
+      'SELECT card_link_min_cents FROM store_settings WHERE id = 1',
+    )
+    assert.equal(Number(updated[0].card_link_min_cents), 15000)
+  } finally {
+    await pool.query('DELETE FROM orders WHERE id = ANY($1::text[])', [ids])
+    if (previousMin !== undefined) {
+      await pool.query('UPDATE store_settings SET card_link_min_cents = $1 WHERE id = 1', [previousMin])
+    }
+    await pool.end()
+  }
+})
