@@ -126,8 +126,11 @@ test('card payment text is hidden when cardEnabled is false and shown when true'
   assert.match(on, /Cartão de crédito em até 3x/)
 })
 
-test('the shipped storeInfo keeps cardEnabled false until the 5K hand check passes', () => {
-  assert.equal(storeInfo.cardEnabled, false)
+test('the shipped storeInfo has cardEnabled true (5K hand check passed) and the default footer shows the card text', () => {
+  assert.equal(storeInfo.cardEnabled, true)
+  const footer = html(SiteFooter, {})
+  assert.match(footer, />Pix</)
+  assert.ok(footer.includes('Cartão de crédito em até 3x sem juros (link seguro PagBank ou Ton, enviado pelo WhatsApp)'))
 })
 
 test('5K: footer card text, Termos and Privacidade mention the PagBank/Ton link; no Stripe; Trocas has no refund line', () => {

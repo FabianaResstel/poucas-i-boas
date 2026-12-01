@@ -16,6 +16,7 @@ import {
 import { createCustomerAccessToken, hashCustomerAccessToken } from './customer-access.mjs'
 import { buildPixInstructions } from '../src/data/pix.js'
 import { buildCardLinkRequestUrl } from '../src/data/card-link.js'
+import { cepToUf } from '../src/data/cep-uf.js'
 
 // Local dev pages allowed to call `wrangler dev` (Vite alone, or Netlify Dev). Never set in production.
 export const LOCAL_DEV_ORIGINS = ['http://localhost:5173', 'http://localhost:8889']
@@ -258,6 +259,11 @@ function buildOrder({ body, products, items, shipping, paymentMethod, orderId, n
       unitPriceCents: reaisToCents(product.price),
     }
   })
+  // 5K-4b: the address state must be the state of the CEP used for the frete.
+  const cepUf = cepToUf(shipping.cep)
+  if (!cepUf || String(body.shippingAddress.state).trim().toUpperCase() !== cepUf) {
+    throw new OrderError(400, 'O estado do endereço não confere com o CEP.')
+  }
   const bagsSubtotalCents = orderItems.reduce((total, item) => total + item.unitPriceCents, 0)
   if (!Number.isSafeInteger(bagsSubtotalCents)) throw new OrderError(422, 'Não foi possível calcular o valor do pedido.')
   const pixDiscountCents = paymentMethod === 'pix' ? Math.floor((bagsSubtotalCents + 5) / 10) : 0
@@ -282,6 +288,7 @@ function buildOrder({ body, products, items, shipping, paymentMethod, orderId, n
     customerPhone: body.customerPhone.trim(),
     shippingAddress: {
       ...body.shippingAddress,
+      state: cepUf,
       postalCode: shipping.cep,
     },
     shippingOption: shipping.service,

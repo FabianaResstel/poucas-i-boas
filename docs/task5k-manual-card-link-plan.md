@@ -1,6 +1,6 @@
 # Task 5K — Manual card link, "Cartão em até 3x sem juros" (plan)
 
-Created: 2026-12-01. Updated: 2026-12-01 (D1 hold check, late-confirm warning, policy pages, minimum value setting; Francita's answers added). Status: planned, nothing built yet.
+Created: 2026-12-01. Updated: 2026-12-01 (D1 hold check, late-confirm warning, policy pages, minimum value setting; Francita's answers added). Status: **DONE (2026-12-01)**: 5K-1 to 5K-4, plus fixes 5K-4a and 5K-4b; owner hand check passed. Results in `docs/task5-progress.md`. Nothing deployed yet (that is 5I).
 
 ## Decisions
 

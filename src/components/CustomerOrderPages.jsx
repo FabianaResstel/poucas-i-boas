@@ -110,12 +110,13 @@ export function CardLinkInstructions({ order }) {
       <p>Você escolheu <strong>Cartão em até 3x sem juros</strong>.</p>
       <p>Em breve vamos enviar o <strong>link de pagamento seguro (PagBank ou Ton)</strong> para o WhatsApp informado no pedido. Você pode parcelar em até 3x sem juros.</p>
       <p><strong>Valor total: {money(order.totalCents)}</strong> (bolsas + frete)</p>
+      {/* 5K-4b: the WhatsApp button is the main step (same link and message as before). */}
+      {helpUrl && (
+        <a className="primary-action pix-whatsapp-button" href={helpUrl} target="_blank" rel="noopener noreferrer">Receber o link de pagamento pelo WhatsApp</a>
+      )}
       <p>Pague em até 24 horas depois de receber o link.</p>
       <p>Sua bolsa fica reservada por até <strong>24 horas</strong> enquanto você conclui o pagamento.</p>
       <p>Depois que o pagamento for aprovado, confirmamos o seu pedido e começamos a preparar o envio.</p>
-      {helpUrl && (
-        <a className="primary-action pix-whatsapp-button" href={helpUrl} target="_blank" rel="noopener noreferrer">Não recebeu o link? Fale com a gente no WhatsApp</a>
-      )}
     </div>
   )
 }

@@ -2,21 +2,23 @@
 
 Status: payments specification and sub-task implementation record. No deployment or production data changes are performed here.
 
+> **Update 2026-12-01 (5K done):** the card option is now the **manual card link** ("Cartão em até 3x sem juros"): the seller sends a PagBank/Ton payment link on WhatsApp and confirms the payment in the admin. Payment methods offered: `pix` and `card_link`. **Stripe card (`card`) is switched off** (`STRIPE_CARD_ENABLED = false` in `cloudflare/orders.mjs`; the Worker refuses `card`). The Stripe code and its tests stay for later. Mercado Pago (5J) is on hold. Details: `docs/task5k-manual-card-link-plan.md`. The Stripe text below describes the original 5F design and is kept for reference.
+
 ## Decisions and inspected current behavior
 
-- Payment methods are **Cartão** through Stripe Checkout in BRL, cards only, and **Pix manual**, outside Stripe. The checkout PayPal placeholder will be removed.
+- Payment methods (current, 5K): **Pix manual** and **Cartão em até 3x sem juros** by manual payment link (`card_link`, PagBank/Ton link sent on WhatsApp, 24h hold, seller confirms like Pix, no Pix discount). Original design (now off): **Cartão** through Stripe Checkout in BRL, cards only. The checkout PayPal placeholder was removed.
 - All monetary values are integer centavos in the browser/server contract, database, and Stripe API. Conversion from catalog prices (currently represented as decimal reais in `/api/products`) happens at the server boundary; never trust a client-supplied price.
 - Pix discount is 10% of bag subtotal only. Shipping remains at full price. The server computes both.
 - The Pix key and merchant name come from `store_settings.pix_key` and `store_settings.pix_recipient`, which are already editable in the owner dashboard. Add `pix_city` to this settings record and dashboard. Do not add `PIX_KEY`, `PIX_MERCHANT_NAME`, or `PIX_CITY` environment variables.
 - Human-readable order numbers are sequential `PB-0001`, `PB-0002`, etc. Allocate atomically in the Netlify Database; a database sequence/counter is preferable to counting existing rows, which races under concurrent checkout.
-- Payment statuses: `aguardando_pix`, `aguardando_cartao`, `pago`, `expirado`, `cancelado`.
+- Payment statuses: `aguardando_pix`, `aguardando_link_cartao` (5K card link), `aguardando_cartao` (Stripe, off), `pago`, `expirado`, `cancelado`.
 - Order fulfillment statuses persist the existing UI values: `Aguardando pagamento`, `Em preparação`, `Enviado`, `Entregue`, `Cancelado`.
 - An individually unique bag can be attached to only one open order at a time; the active D1 reservation is the concurrency gate. Order creation must validate and claim all bags before persisting the order, and release/roll back claims if creation fails.
 - “Marcar vendida” and Editar → Vendida use a server-side coordinated operation: an open Pix order is confirmed as `pago` and its reservation released; an open card order blocks the operation with **“Pagamento por cartão em andamento”**; no open order preserves current behavior. Do not allow a generic product PUT to bypass these rules.
-- Pix customer notification is via the customer's WhatsApp message to the seller; card uses Stripe email notifications and the Pedidos page.
+- Pix customer notification is via the customer's WhatsApp message to the seller. Card link: the seller sees the order in Pedidos and sends the link with "Abrir WhatsApp da cliente"; the customer can ask for it with the WhatsApp button on her order page. (Original Stripe design: Stripe email notifications.)
 - `seller_whatsapp` is stored in `store_settings` and edited in dashboard Configurações alongside `pix_key`; it is not an environment variable.
 - Worker configuration uses `PAYMENTS_MODE=off | test | live`. In `off`, the site keeps current checkout behavior and new order/payment routes fail closed. The frontend asks the Worker for its active mode. Switching mode is a Worker config change only and requires no Netlify push.
-- After the single Netlify push, the live site initially uses Stripe **TEST** keys. Later switching to live mode is a Worker secret change only (the checkout implementation must not hard-code a mode or price behavior).
+- After the single Netlify push, the live site starts in `PAYMENTS_MODE=test` (Pix and card link work, "MODO TESTE" banner), then `live`. No Stripe keys are needed while Stripe card is off. (Original design: Stripe **TEST** keys first, then live.)
 - A Pix order displays a static BR Code QR and “Pix copia e cola” with the exact due amount, Pix key, order number, discounted total and “Pague em até 2 horas”. It keeps its bag reservation for at most 24 hours while awaiting seller confirmation. The WhatsApp message contains order number, bag names, total and “segue o comprovante”.
 - Private customer fields (name, email, phone and full shipping address) are stored for every payment method and are only returned to the protected owner dashboard. Never log them or include them in public endpoints, Stripe metadata, error details or analytics.
 
@@ -72,7 +74,7 @@ Stripe webhook integration runs against `wrangler dev` at `localhost:8787` with 
 
 Netlify Database's built-in migrations are applied automatically during a connected deploy: immediately before a production deploy is published; migration failure blocks publication. Locally, migrations are applied explicitly with `netlify database migrations apply`. This automatic production behavior depends on the site's Netlify Database migration integration and configured migrations directory; verify the deploy is using the native migration lifecycle. Do not separately apply the production Netlify migration manually if using that native lifecycle.
 
-Required release gate: **all local tests pass before any production/remote migration, Worker deploy, or Netlify push**. The exact order is:
+Required release gate: **all local tests pass before any production/remote migration, Worker deploy, or Netlify push**. The current release order lives in `CLAUDE.md` (updated for 5K: no Stripe secrets; D1 0003–0005; three pending Netlify DB migrations applied by the push). The original order was:
 
 1. Apply and verify D1 migration 0003 locally: `npx wrangler d1 migrations apply poucas-i-boas-reservations --local`.
 2. Apply D1 migration 0003 remotely: `npx wrangler d1 migrations apply poucas-i-boas-reservations --remote`. This changes the live D1 schema and must happen only after the local test gate.

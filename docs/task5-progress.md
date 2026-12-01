@@ -1,16 +1,30 @@
 # Task 5 progress
 
-> **5I is on hold until 5J (Mercado Pago, card up to 3x sem juros) passes its local hand check. See docs/task5j-mercadopago-plan.md.**
+> **Current state (2026-12-01): 5K (manual card link, "Cartão em até 3x sem juros") is DONE** (5K-1 to 5K-4, 5K-4a, 5K-4b). **5J Mercado Pago is ON HOLD. Stripe card is OFF** (code kept, Worker refuses `card`). **Next step: 5I** (release readiness and the single Netlify push).
 
-Last updated: 2026-11-30. Full spec: `docs/task5-payments-spec.md`.
+Last updated: 2026-12-01. Full spec: `docs/task5-payments-spec.md`.
 
-## Where we stopped (2026-11-30)
+## Where we stopped (2026-12-01)
 
-- Hand check on `http://localhost:8889` (local test admin): **DONE, PASSED**.
-- Next: owner commits in GitHub Desktop, then 5I (release readiness, order in `CLAUDE.md`).
+- 5K hand check on `http://localhost:8889`: **DONE, PASSED** (results below). `cardEnabled` is now `true` (footer shows the card text).
+- Nothing committed, pushed or deployed. Next: owner commits in GitHub Desktop, then 5I. The `CLAUDE.md` release order is updated for 5K.
 - How to restart for a local hand check (two PowerShell windows):
   - `$env:LOCAL_DEV_ADMIN='true'; netlify dev --port 8889 --offline`
   - `npm run worker:dev`
+
+## 5K-4 hand check results (2026-12-01): PASSED
+
+- Minimum setting: R$ 5.000 greys out the card in the checkout; 0 = normal.
+- Card link order **PB-1255**: thank-you page OK, no Pix data, no customer phone shown.
+- Second browser sees the bag as **"Reservada"**.
+- Admin card: "Valor para o link", "Copiar valor", "Abrir WhatsApp da cliente", "Reservada até …" (this last one was missing; bug fixed in 5K-4a).
+- Confirmar pagamento on the card link order → **Pago**, bag sold.
+- Pix **PB-1297**: Confirmar Pix (now the `confirm_payment` action) → **Pago**.
+- Cancel **PB-1298** → bag free again.
+- **PB-1299** expired in the local DBs: yellow warning shown, the cron sent `expire`, bag released; late confirm → **Pago**.
+- Termos and Privacidade texts OK.
+- Re-check after the 5K-4b fixes (CEP/state, navbar on order pages, WhatsApp button first): OK.
+- Learned: with `PAYMENTS_MODE=off` the cron does nothing at all (no expiry). See the release order in `CLAUDE.md`.
 
 ## Hand check results (2026-11-29 / 2026-11-30): PASSED
 
@@ -43,15 +57,15 @@ Last updated: 2026-11-30. Full spec: `docs/task5-payments-spec.md`.
 
 - New footer `src/components/SiteFooter.jsx`, minimalist (4 columns: brand + WhatsApp/e-mail icons, Institucional, Formas de pagamento, Redes sociais + "Siga no Instagram"; bottom bar with the only address on the page: "Jardim Camburi, Vitória/ES – CEP 29090-030"). No CPF/CNPJ, no street name, no horário.
 - 4 policy pages via `src/components/PolicyPage.jsx`: `/politica-de-envio`, `/trocas-e-devolucoes` (trocas por defeito, 7 dias com fotos, controle de qualidade, "Cuidados", CDC line; no "arrependimento"), `/termos-e-condicoes`, `/politica-de-privacidade`. Routes in `App.jsx` (no router package), 4 lines added to `public/_redirects`.
-- All store data and texts in `src/content/storeInfo.js`. `cardEnabled: false` shows only Pix.
+- All store data and texts in `src/content/storeInfo.js`. `cardEnabled: false` shows only Pix (now `true` since 5K-4).
 - Checked: free PAC rule matches the checkout (Worker `applyFreePacPromotion`: bags >= `freePacItems`, default 2). That number is editable in the admin; if she changes it, also change the Política de envio text.
 - Tests: `src/components/footer-pages.test.js` (10).
 - Note: running `npm test` while Netlify Dev is open can make the browser page go blank (Vite cache "504 Outdated Optimize Dep"). Restart Netlify Dev to fix it.
 
 ## Current test result
 
-`npm test` (runs test files one at a time), 2026-12-01 after 5K-3: **193 tests**. With Netlify Dev: 193 passed, 0 failed, 0 skipped. Without Netlify Dev: 177 passed, 16 skipped (the DB tests), 0 failed.
-(Before: 163 → 165 after 5K-1 → 179 after 5K-1b + 5K-2 → 193.)
+`npm test` (runs test files one at a time), 2026-12-01 after 5K-4 (`cardEnabled` true): **202 tests**. With Netlify Dev: 202 passed, 0 failed, 0 skipped.
+(Before: 163 → 165 after 5K-1 → 179 after 5K-1b + 5K-2 → 193 after 5K-3 → 194 after 5K-4a → 202.)
 The Netlify DB tests need the local database running: start Netlify Dev first (`netlify dev --port 8889 --offline`), otherwise those tests show as skipped.
 
 ## Migrations applied locally
@@ -128,6 +142,10 @@ Original plan (kept for reference):
 
 - 5I: release readiness and the single Netlify push (order in `CLAUDE.md`).
 
+## Later (after 5I)
+
+- Notify the owner of every new order (Pix and card link), e.g. by email or Telegram; WhatsApp only if simple and free. **Not started.**
+
 ## Later
 
 - **Answered (2026-11-30): while a Pix order is waiting, can a second customer buy the bag?** No. Checked with a real local Pix checkout in two browsers (see "Hand check results"). The product's DB status stays `available` until the Pix is confirmed (by design); the Worker's 24h Pix hold blocks other customers.
@@ -140,7 +158,8 @@ Original plan (kept for reference):
 - Update the spec docs for 5G and 5H (card orders: no seller cancel; fulfillment rules; product PUT guard).
 - 5I footer checklist:
   - Footer: replace all [PREENCHER] placeholders before push (all in `src/content/storeInfo.js`; none left on 2026-11-30, check again before push).
-  - Footer: set cardEnabled true only after Stripe is live.
+  - Footer: `cardEnabled` is `true` (done in 5K-4, after the hand check passed; the card is the manual link, not Stripe).
+  - **Before go-live:** Francita sets her PagBank/Ton payment links to **max 3 installments, with the store paying the fee** (no interest for the customer).
 - 5I hand checks:
   - Scan a test Pix QR with a bank app (name, city, amount).
   - Open a `/pedido` link on a phone.
@@ -208,4 +227,14 @@ Front end only. No Worker or Netlify API change. Nothing committed, pushed or de
 - **Texts** (`src/content/storeInfo.js`): footer card text "Cartão de crédito em até 3x sem juros (link seguro PagBank ou Ton, enviado pelo WhatsApp)"; Termos → "Reserva e pagamento" new paragraph (Pix or card 3x, PagBank/Ton link on WhatsApp, 24h hold, confirmed after approval); Privacidade → WhatsApp used to send the link. Trocas e devoluções: **no change, no refund line**. `cardEnabled` stays `false` (comment: "until the 5K hand check passes").
 - CSS: greyed-out payment choice and card link box (`src/style.css`).
 - Tests: 193 (179 + 14 front end). Without Netlify Dev: 177 passed, 16 skipped, 0 failed. With Netlify Dev (`--offline`, local DB): 193 passed, 0 skipped, 0 failed.
-- Left for 5K-4: owner hand check on localhost:8889; set `cardEnabled: true` after it passes; docs (5I checklist line "cardEnabled true only after Stripe is live", spec, `CLAUDE.md` release order).
+- **5K-4a (2026-12-01): bug fix from the hand check.** Admin card link order PB-1255 showed no "Reservada até …". Cause: `adminOrder(row)` in `netlify/lib/orders-api.mjs` did not return `reservationExpiresAt` / `paymentExpiresAt` (the DB had them). Now it does; no other order logic changed. New Netlify DB test in `orders-api-5c.test.mjs`. Tests: 194 passed, 0 skipped, 0 failed (with Netlify Dev).
+- **5K-4b (2026-12-01): three fixes from the 5K hand check (which passed).** Nothing committed, pushed or deployed.
+  - Fix 1, state must match the frete CEP (bug: SP CEP 01310100 + state "ES" was accepted, PB-1255/PB-1299 in the local DB).
+    - New `src/data/cep-uf.js`: `cepToUf(cep)` from the Correios CEP ranges per state (no network, no package). Owner approved the table on 2026-12-01 (Correios has no table online; source Wikipedia, owner checked a second source). Split states: AM 69000-69299 + 69400-69899 (RR 69300-69399 between), DF 70000-72799 + 73000-73699, GO 72800-72999 + 73700-76799, RO 76800-76999, MT 78000-78999.
+    - Checkout "Dados para entrega": "CEP: 01310-100" as text + "Estado (UF)" filled from the CEP, read-only (`DeliveryCepState`). The order sends the CEP the frete was calculated for.
+    - Changing the CEP after choosing shipping: already cleared the frete and hid "Dados para entrega" (customer must recalculate). Small fix: a frete calculation still running for the old CEP is now ignored.
+    - Worker `buildOrder` (`cloudflare/orders.mjs`): 400 "O estado do endereço não confere com o CEP." if the state is not the CEP's state (checked before any D1 claim or write). Saved state is the CEP's UF; `postalCode` still from `shipping.cep`. City stays typed.
+  - Fix 2, navbar on `/pedido/...`: "Loja", logo and "Sobre mim" did nothing because the order route wins over the page choice. New `src/data/navigation.js` (`planHeaderNavigation`), used by `navigateTo` in `App.jsx`: from order/success/cancel/policy pages → URL `/`, route cleared (like "Voltar para a loja"). Checkout has no own URL and already worked.
+  - Fix 3, card link page: WhatsApp button is now the main step, right after the total, text "Receber o link de pagamento pelo WhatsApp". Same link/message; shown while `aguardando_link_cartao`. Pix page unchanged.
+  - Tests: 202 (194 + 8: CEP helper 3, checkout CEP/state 1, Worker mismatch/correct 2, navbar 2; card link button test updated). With Netlify Dev: 202 passed, 0 skipped, 0 failed.
+- **5K-4 (2026-12-01): DONE.** Owner hand check passed (see "5K-4 hand check results" at the top). `cardEnabled: true` in `src/content/storeInfo.js` (test updated: the default footer shows the card text). Docs: 5I checklist, spec (`docs/task5-payments-spec.md`: card = manual link, Stripe off), plan status done. `CLAUDE.md` release order: rewritten for 5K with the owner's OK (Worker "off" → single Netlify push with 3 auto-applied DB migrations → Worker "test" → "live"; no Stripe secrets; test mode is not a sandbox).

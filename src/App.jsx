@@ -13,6 +13,7 @@ import { findPolicyByPath } from './content/storeInfo.js'
 import { products as staticProducts } from './data/products.js'
 import { productMedia } from './data/productMedia.js'
 import { addUniqueBagToCart, countUniqueBags } from './data/cart.js'
+import { planHeaderNavigation } from './data/navigation.js'
 import {
   KNOWN_RESERVATIONS_STORAGE_KEY,
   RESERVATION_CHANGE_STORAGE_KEY,
@@ -372,13 +373,14 @@ function App() {
     window.scrollTo(0, 0)
   }
 
-  // Header/footer navigation: leaving a policy page also puts the URL back to "/".
+  // Header/footer navigation: leaving a policy page or an order page (/pedido/..., /checkout/...)
+  // puts the URL back to "/", like "Voltar para a loja".
   function navigateTo(page) {
-    if (policyPage) {
-      window.history.pushState({}, '', '/')
-      setPolicyPage(null)
-    }
-    setActivePage(page)
+    const plan = planHeaderNavigation(page, { customerRoute, policyPage })
+    if (plan.pushUrl) window.history.pushState({}, '', plan.pushUrl)
+    setCustomerRoute(plan.customerRoute)
+    setPolicyPage(plan.policyPage)
+    setActivePage(plan.activePage)
   }
 
   if (isOwnerRoute || hasIdentityCallback) return <OwnerAccess />

@@ -88,6 +88,20 @@ function cardLinkOrder(overrides = {}) {
   }
 }
 
+test('5K-4b: "Dados para entrega" shows the frete CEP as text and a locked state filled from it', () => {
+  const sp = html(checkout.DeliveryCepState, { quotedCep: '01310100' })
+  assert.match(sp, /CEP: <strong>01310-100<\/strong>/)
+  const stateInput = /<input[^>]*>/.exec(sp)[0]
+  assert.match(stateInput, /value="SP"/)
+  assert.match(stateInput, /readOnly=""|readonly=""/i)
+  // No CEP input inside this block: the CEP is only text here.
+  assert.equal((sp.match(/<input/g) ?? []).length, 1)
+
+  const es = html(checkout.DeliveryCepState, { quotedCep: '29090030' })
+  assert.match(es, /CEP: <strong>29090-030<\/strong>/)
+  assert.match(es, /value="ES"/)
+})
+
 test('5K: card link thank-you text, total, "para o WhatsApp informado no pedido" and the help button', () => {
   const order = cardLinkOrder()
   const markup = html(customerPages.CardLinkInstructions, { order })
@@ -99,14 +113,17 @@ test('5K: card link thank-you text, total, "para o WhatsApp informado no pedido"
   assert.match(markup, /reservada por até <strong>24 horas<\/strong>/)
   assert.match(markup, /Depois que o pagamento for aprovado, confirmamos o seu pedido/)
   assert.ok(markup.includes(`href="${order.cardLink.whatsappUrl}"`))
-  assert.match(markup, />Não recebeu o link\? Fale com a gente no WhatsApp<\/a>/)
+  // 5K-4b: new main-step text; the old text is gone; the button comes right after the total.
+  assert.match(markup, />Receber o link de pagamento pelo WhatsApp<\/a>/)
+  assert.doesNotMatch(markup, /Não recebeu o link/)
+  assert.ok(markup.indexOf('Receber o link de pagamento pelo WhatsApp') < markup.indexOf('Pague em até 24 horas'))
   // The customer's own phone is never shown.
   assert.doesNotMatch(markup, /\(27\)\s?9/)
 
   // No help link from the Worker (store WhatsApp missing): the text still shows, without the button.
   const noHelp = html(customerPages.CardLinkInstructions, { order: cardLinkOrder({ cardLink: null }) })
   assert.match(noHelp, /Pedido PB-0001 recebido!/)
-  assert.doesNotMatch(noHelp, /Não recebeu o link/)
+  assert.doesNotMatch(noHelp, /Receber o link de pagamento pelo WhatsApp/)
 })
 
 test('5K: card_link order never shows Pix key, QR, "Pix copia e cola", "Desconto nas bolsas" or "Total no Pix"', () => {

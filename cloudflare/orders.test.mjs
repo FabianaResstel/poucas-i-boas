@@ -286,6 +286,47 @@ test('Pix order prices trusted bags in centavos, recomputes Frenet shipping and 
   assert.equal(db.rows.every((row) => row.expires_at_ms === now + 24 * 60 * 60 * 1000), true)
 })
 
+test('5K-4b: address state must match the frete CEP (SP CEP + "ES" refused before any claim or write)', async () => {
+  for (const method of ['pix', 'card_link']) {
+    const db = new MemoryOrderD1()
+    db.rows = [reservation('bag-a'), reservation('bag-b')]
+    let writeCount = 0
+    const response = await handleCreateOrder(orderRequest({
+      method,
+      bodyOverrides: {
+        cep: '01310100',
+        shippingAddress: { ...customerInfo.shippingAddress, city: 'Cidade Inventada', state: 'ES', postalCode: '01310100' },
+      },
+    }), makeEnv({ db }), undefined, new URL('https://worker.example/api/orders'), {
+      now,
+      fetchImpl: makeFetch({ onInternalWrite: () => { writeCount += 1 } }),
+    })
+    assert.equal(response.status, 400, method)
+    assert.equal((await response.json()).error, 'O estado do endereço não confere com o CEP.')
+    assert.equal(writeCount, 0)
+    assert.equal(db.rows.every((row) => row.order_id === null), true)
+  }
+})
+
+test('5K-4b: a correct order still works (SP CEP + "sp"), saved state and CEP come from the frete CEP', async () => {
+  const db = new MemoryOrderD1()
+  db.rows = [reservation('bag-a'), reservation('bag-b')]
+  let sentOrder
+  const response = await handleCreateOrder(orderRequest({
+    bodyOverrides: {
+      cep: '01310-100',
+      shippingAddress: { ...customerInfo.shippingAddress, city: 'São Paulo', state: 'sp', postalCode: '99999999' },
+    },
+  }), makeEnv({ db }), undefined, new URL('https://worker.example/api/orders'), {
+    now,
+    fetchImpl: makeFetch({ onInternalWrite: (payload) => { sentOrder = payload.order } }),
+  })
+  assert.equal(response.status, 201)
+  assert.equal(sentOrder.shippingAddress.state, 'SP')
+  assert.equal(sentOrder.shippingAddress.postalCode, '01310100')
+  assert.equal(sentOrder.shippingAddress.city, 'São Paulo')
+})
+
 test('order creation is rejected if the customer does not own every reservation', async () => {
   let writeCount = 0
   const response = await handleCreateOrder(orderRequest(), makeEnv(), undefined,

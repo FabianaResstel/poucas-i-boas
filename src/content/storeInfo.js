@@ -20,8 +20,9 @@ export const storeInfo = {
     handle: '@poucasiboasbolsas',
     url: 'https://instagram.com/poucasiboasbolsas',
   },
-  // Keep false until the 5K hand check passes. Then set true. When false, only Pix shows in the footer.
-  cardEnabled: false,
+  // Card link ("Cartão em até 3x sem juros") is on: the 5K hand check passed on 2026-12-01.
+  // When false, only Pix shows in the footer.
+  cardEnabled: true,
   payments: {
     pix: 'Pix',
     card: 'Cartão de crédito em até 3x sem juros (link seguro PagBank ou Ton, enviado pelo WhatsApp)',

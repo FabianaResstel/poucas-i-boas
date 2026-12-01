@@ -149,6 +149,8 @@ function adminOrder(row) {
     pixDiscountCents: Number(row.pix_discount_cents),
     paymentMethod: row.payment_method,
     items: row.items,
+    paymentExpiresAt: row.payment_expires_at,
+    reservationExpiresAt: row.reservation_expires_at,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   }

@@ -4,6 +4,7 @@ import { getUniqueCartItems } from '../data/cart.js'
 import { calculateCheckoutTotal, cardLinkBelowMinimum, cartContentsChanged, getEmptyCheckoutMessage, shouldShowCheckoutDetails } from '../data/checkout.js'
 import { calculatePixAmounts } from '../data/pix.js'
 import { saveCustomerOrder, customerOrderUrl } from '../data/customer-orders.js'
+import { cepToUf, formatCepDisplay } from '../data/cep-uf.js'
 
 // 5K: Pix + manual card link. The Stripe card ('card') is switched off in the Worker.
 const paymentMethods = [
@@ -68,6 +69,23 @@ function formatCep(value) {
   return digits.length > 5 ? `${digits.slice(0, 5)}-${digits.slice(5)}` : digits
 }
 
+// 5K-4b: CEP used for the frete (read-only text) and its state (filled from the CEP, locked).
+// To change them, the customer changes the CEP above and calculates the frete again.
+export function DeliveryCepState({ quotedCep }) {
+  const uf = cepToUf(quotedCep) ?? ''
+  return (
+    <>
+      <p className="checkout-field checkout-field-full checkout-delivery-cep">
+        CEP: <strong>{formatCepDisplay(quotedCep)}</strong>
+      </p>
+      <label className="checkout-field">
+        Estado (UF)
+        <input type="text" autoComplete="address-level1" value={uf} readOnly aria-readonly="true" />
+      </label>
+    </>
+  )
+}
+
 function CheckoutPage({ items, customerId, reservationCountdown, reservationExpiresSoon, reservationNotice, onDismissReservationNotice, onReservationInvalid, onBackToCart, onContinueShopping }) {
   const uniqueItems = getUniqueCartItems(items)
   const itemIds = uniqueItems.map(({ product }) => product.id)
@@ -81,8 +99,10 @@ function CheckoutPage({ items, customerId, reservationCountdown, reservationExpi
   const [customerName, setCustomerName] = useState('')
   const [customerEmail, setCustomerEmail] = useState('')
   const [customerPhone, setCustomerPhone] = useState('')
-  const [address, setAddress] = useState({ street: '', number: '', neighborhood: '', complement: '', city: '', state: '' })
+  const [address, setAddress] = useState({ street: '', number: '', neighborhood: '', complement: '', city: '' })
   const [cep, setCep] = useState('')
+  // 5K-4b: the CEP the shown shipping options were calculated for (8 digits, '' = none yet).
+  const [quotedCep, setQuotedCep] = useState('')
   const [cepError, setCepError] = useState('')
   const [shippingStepComplete, setShippingStepComplete] = useState(false)
   const [selectedShipping, setSelectedShipping] = useState(null)
@@ -150,6 +170,10 @@ function CheckoutPage({ items, customerId, reservationCountdown, reservationExpi
 
   function handleCepChange(event) {
     setCep(formatCep(event.target.value))
+    // 5K-4b: a quote still running for the old CEP must not come back for the new one.
+    quoteRequestId.current += 1
+    setIsCalculatingShipping(false)
+    setQuotedCep('')
     setCepError('')
     setShippingStepComplete(false)
     setSelectedShipping(null)
@@ -203,6 +227,7 @@ function CheckoutPage({ items, customerId, reservationCountdown, reservationExpi
         throw new Error('Frete indisponível. Tente novamente mais tarde.')
       }
       setShippingOptions(data)
+      setQuotedCep(digits)
       setShippingStepComplete(true)
     } catch (error) {
       if (currentRequestId === quoteRequestId.current) setShippingError(error.message || 'frete indisponível')
@@ -225,7 +250,8 @@ function CheckoutPage({ items, customerId, reservationCountdown, reservationExpi
       setPaymentsError('Confira seus dados, calcule o frete e escolha uma forma de pagamento.')
       return
     }
-    const fullAddress = { ...address, postalCode: cep.replace(/\D/g, '') }
+    // 5K-4b: CEP and state always come from the CEP the frete was calculated for.
+    const fullAddress = { ...address, postalCode: quotedCep, state: cepToUf(quotedCep) ?? '' }
     if (!customerName.trim() || !customerEmail.trim() || !customerPhone.trim()
       || !fullAddress.street.trim() || !fullAddress.number.trim() || !fullAddress.neighborhood.trim()
       || !fullAddress.city.trim() || !fullAddress.state.trim()) {
@@ -244,7 +270,7 @@ function CheckoutPage({ items, customerId, reservationCountdown, reservationExpi
           customerEmail,
           customerPhone,
           shippingAddress: fullAddress,
-          cep,
+          cep: quotedCep,
           items: uniqueItems.map(({ product }) => ({ productId: String(product.id), quantity: 1 })),
           shippingOption: selectedOption.service,
           paymentMethod,
@@ -410,10 +436,7 @@ function CheckoutPage({ items, customerId, reservationCountdown, reservationExpi
                     Cidade
                     <input type="text" autoComplete="address-level2" value={address.city} onChange={(event) => updateAddress('city', event.target.value)} />
                   </label>
-                  <label className="checkout-field">
-                    Estado (UF)
-                    <input type="text" autoComplete="address-level1" maxLength={2} value={address.state} onChange={(event) => updateAddress('state', event.target.value.toUpperCase())} />
-                  </label>
+                  <DeliveryCepState quotedCep={quotedCep} />
                 </div>
               </div>
             )}

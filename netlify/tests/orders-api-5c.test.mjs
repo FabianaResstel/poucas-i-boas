@@ -640,6 +640,33 @@ test('5K: card_link order is created, confirmed (pago / Em preparação, bags so
   }
 })
 
+test('5K-4a: GET /api/admin/orders returns reservationExpiresAt and paymentExpiresAt for a card_link order', async (t) => {
+  const pool = await localPool(t)
+  if (!pool) return
+  const productIds = [crypto.randomUUID()]
+  const orderId = crypto.randomUUID()
+  try {
+    await addProducts(pool, productIds)
+    const api = createOrdersApi({ pool, workerSecret, getUser: adminUser })
+    const reservationExpiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000)
+    reservationExpiresAt.setMilliseconds(0)
+    const order = {
+      ...makeOrder({ id: orderId, productIds, method: 'card_link', expiresAt: reservationExpiresAt.toISOString() }),
+      paymentExpiresAt: reservationExpiresAt.toISOString(),
+    }
+    await createOrder(api, order)
+    const response = await api.dashboard(request('/api/admin/orders', 'GET'))
+    assert.equal(response.status, 200)
+    const listed = (await responseBody(response)).orders.find((entry) => entry.id === orderId)
+    assert.equal(listed.paymentMethod, 'card_link')
+    assert.equal(typeof listed.reservationExpiresAt, 'string')
+    assert.equal(Date.parse(listed.reservationExpiresAt), reservationExpiresAt.getTime())
+    assert.equal(Date.parse(listed.paymentExpiresAt), reservationExpiresAt.getTime())
+  } finally {
+    await cleanup(pool, [orderId], productIds)
+  }
+})
+
 test('5K: late card_link confirm works if the bag is free, 409 if sold, 503 if the Worker is down', async (t) => {
   const pool = await localPool(t)
   if (!pool) return
