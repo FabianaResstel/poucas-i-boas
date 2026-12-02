@@ -142,6 +142,7 @@ Original plan (kept for reference):
 
 - 5I: release readiness and the single Netlify push (order in `CLAUDE.md`).
 - 5I pre-flight: added PAYMENTS_MODE off to wrangler.jsonc.
+- 5I step 3: D1 0003-0005 applied --remote on 2026-12-02; backup + bookmark in Desktop\poucas-backups.
 
 ## Later (after 5I)
 
