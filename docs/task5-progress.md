@@ -141,6 +141,7 @@ Original plan (kept for reference):
 ## Next
 
 - 5I: release readiness and the single Netlify push (order in `CLAUDE.md`).
+- 5I pre-flight: added PAYMENTS_MODE off to wrangler.jsonc.
 
 ## Later (after 5I)
 

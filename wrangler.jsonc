@@ -14,6 +14,7 @@
     "CHECKOUT_GRACE_MINUTES": "30",
     "MAX_RESERVATIONS_PER_CUSTOMER": "5",
     "MAX_RESERVATIONS_PER_IP": "10",
+    "PAYMENTS_MODE": "off",
   },
   "ratelimits": [
     {
