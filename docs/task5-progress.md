@@ -145,6 +145,7 @@ Original plan (kept for reference):
 - 5I step 3: D1 0003-0005 applied --remote on 2026-12-02; backup + bookmark in Desktop\poucas-backups.
 - 5I step 4: Worker deployed with PAYMENTS_MODE off on 2026-12-02; rollback ID saved in Desktop\poucas-backups.
 - 5I step 7: Worker deployed with PAYMENTS_MODE test on 2026-12-02.
+- 5I step 7 bugs (2026-12-02): (1) "Gerar Pix" failed with "Não foi possível sincronizar o pedido agora" = Netlify answered 401: WORKER_SHARED_SECRET differed between Worker and Netlify. Owner re-set it on both sides (copied with double-click, no extra spaces) and redeployed Netlify; Pix then worked (checked in a bank app). Old Worker rollback IDs have the old secret: don't roll back, redeploy with PAYMENTS_MODE instead. (2) "Cancelar pedido" never freed the bag ("Não foi possível liberar a reserva agora."; D1 kept order_id on bag-18 and bag-12, cron frees them after 24h). Cause: `netlify/lib/reservation-actions.mjs` treated "no CONTEXT" as local, but Netlify Functions get no CONTEXT at runtime, so live release / mark-sold release / late Pix check were never sent to the https Worker. Fixed locally: local only when `NETLIFY_DEV === 'true'` or `CONTEXT === 'dev'`; 5 tests with a live-like env. 207 tests pass, build OK. **Needs one Netlify redeploy (not done).**
 
 ## Later (after 5I)
 

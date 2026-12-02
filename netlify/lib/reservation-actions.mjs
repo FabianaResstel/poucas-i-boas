@@ -1,11 +1,10 @@
 export function getReservationWorkerEndpoint(path, env = process.env) {
   try {
     const workerUrl = new URL(env.RESERVATION_WORKER_URL)
-    const localContext = env.CONTEXT === 'dev'
-      || env.CONTEXT === 'deploy-preview'
-      || env.CONTEXT === 'branch-deploy'
-      || env.NETLIFY_DEV === 'true'
-      || (!env.CONTEXT && env.NODE_ENV !== 'production')
+    // Local ONLY under Netlify Dev. Netlify does not give functions CONTEXT (or NODE_ENV) at
+    // runtime, so "no CONTEXT" must NOT mean local: on the live site that refused every
+    // release / late-Pix call to the https Worker (bug found in 5I step 7, 2026-12-02).
+    const localContext = env.NETLIFY_DEV === 'true' || env.CONTEXT === 'dev'
     const localHost = ['localhost', '127.0.0.1', '::1'].includes(workerUrl.hostname)
     if ((localContext && !localHost) || (!localHost && workerUrl.protocol !== 'https:')) {
       throw new Error('Invalid reservation Worker target.')
