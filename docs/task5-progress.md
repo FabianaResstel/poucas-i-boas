@@ -144,6 +144,7 @@ Original plan (kept for reference):
 - 5I pre-flight: added PAYMENTS_MODE off to wrangler.jsonc.
 - 5I step 3: D1 0003-0005 applied --remote on 2026-12-02; backup + bookmark in Desktop\poucas-backups.
 - 5I step 4: Worker deployed with PAYMENTS_MODE off on 2026-12-02; rollback ID saved in Desktop\poucas-backups.
+- 5I step 7: Worker deployed with PAYMENTS_MODE test on 2026-12-02.
 
 ## Later (after 5I)
 
